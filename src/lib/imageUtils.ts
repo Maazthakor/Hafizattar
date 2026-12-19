@@ -1,0 +1,71 @@
+export interface CompressedImageResult {
+  dataUrl: string;
+  base64: string;
+  mimeType: string;
+  originalBytes: number;
+  compressedBytes: number;
+}
+
+export async function compressImageFile(
+  file: File,
+  maxDimension = 1080,
+  quality = 0.82,
+): Promise<CompressedImageResult> {
+  const originalBytes = file.size;
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Unable to read image file.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Invalid image format.'));
+    image.src = dataUrl;
+  });
+
+  let { width, height } = img;
+  if (width > maxDimension || height > maxDimension) {
+    if (width >= height) {
+      height = Math.round((height * maxDimension) / width);
+      width = maxDimension;
+    } else {
+      width = Math.round((width * maxDimension) / height);
+      height = maxDimension;
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Image processing is not supported in this browser.');
+  }
+  ctx.drawImage(img, 0, 0, width, height);
+
+  const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+  const base64 = compressedDataUrl.split(',')[1] || '';
+  const compressedBytes = Math.round((base64.length * 3) / 4);
+
+  return {
+    dataUrl: compressedDataUrl,
+    base64,
+    mimeType: 'image/jpeg',
+    originalBytes,
+    compressedBytes,
+  };
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatINR(amount: number): string {
+  return `₹${amount.toLocaleString('en-IN')}`;
+}
