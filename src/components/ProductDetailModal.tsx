@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
 import { Check, MessageCircle, Share2, ShoppingBag, Star, Truck, X } from 'lucide-react';
-import { formatINR } from '../lib/imageUtils';
+import { formatINR, getResponsiveSrcSet } from '../lib/imageUtils';
 import { estimateDeliveryByPincode, type PincodeEstimate } from '../lib/storeLogic';
-import type { ProductDTO, ProductVariantDTO } from '../types/store';
+import type { ProductDTO, ProductVariantDTO, ShopSettingsDTO } from '../types/store';
 
 interface ProductDetailModalProps {
   product: ProductDTO;
   allProducts: ProductDTO[];
   whatsappNumber: string;
+  deliverySettings?: Pick<
+    ShopSettingsDTO,
+    'storeState' | 'sameStateDeliveryDays' | 'otherStateDeliveryDays'
+  >;
   initialSize?: string;
   onClose: () => void;
   onAddToCart: (product: ProductDTO, variant: ProductVariantDTO, qty: number) => void;
@@ -20,6 +24,7 @@ export function ProductDetailModal({
   product,
   allProducts,
   whatsappNumber,
+  deliverySettings,
   initialSize,
   onClose,
   onAddToCart,
@@ -88,9 +93,9 @@ export function ProductDetailModal({
       : '5.0';
 
   const sizeParam = selectedVariant
-    ? `&size=${encodeURIComponent(selectedVariant.sizeLabel)}`
+    ? `?size=${encodeURIComponent(selectedVariant.sizeLabel)}`
     : '';
-  const shareUrl = `${window.location.origin}/?product=${encodeURIComponent(product.slug)}${sizeParam}`;
+  const shareUrl = `${window.location.origin}/product/${encodeURIComponent(product.slug)}${sizeParam}`;
 
   const handleCopyShare = async () => {
     await navigator.clipboard?.writeText(shareUrl);
@@ -168,6 +173,8 @@ export function ProductDetailModal({
             <div className="aspect-[4/3] rounded-xl overflow-hidden bg-[#F1ECE1] border border-[#141715]/10">
               <img
                 src={mainImageUrl}
+                srcSet={getResponsiveSrcSet(mainImageUrl)}
+                sizes="(max-width: 1024px) 100vw, 50vw"
                 alt={product.name}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
@@ -186,6 +193,9 @@ export function ProductDetailModal({
                   >
                     <img
                       src={img.url}
+                      srcSet={getResponsiveSrcSet(img.url)}
+                      sizes="64px"
+                      loading="lazy"
                       alt={img.altText || product.name}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
@@ -338,15 +348,17 @@ export function ProductDetailModal({
                 <Share2 className="w-3.5 h-3.5 text-[#8E6923]" />
                 <span>Share Flacon</span>
               </button>
-              <a
-                href={whatsappShareHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#FFFFFF] border border-[#141715]/15 rounded-lg hover:border-[#0B3B2B] text-[#141715] whitespace-nowrap shrink-0"
-              >
-                <MessageCircle className="w-3.5 h-3.5 text-[#0B3B2B]" />
-                <span>Order on WhatsApp</span>
-              </a>
+              {whatsappNumber.replace(/\D/g, '') && (
+                <a
+                  href={whatsappShareHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#FFFFFF] border border-[#141715]/15 rounded-lg hover:border-[#0B3B2B] text-[#141715] whitespace-nowrap shrink-0"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 text-[#0B3B2B]" />
+                  <span>Order on WhatsApp</span>
+                </a>
+              )}
               <button
                 type="button"
                 onClick={handleCopyShare}
@@ -381,7 +393,7 @@ export function ProductDetailModal({
                 <button
                   type="button"
                   onClick={() => {
-                    const res = estimateDeliveryByPincode(pincodeInput);
+                    const res = estimateDeliveryByPincode(pincodeInput, new Date(), deliverySettings);
                     if (!res) {
                       setPincodeResult(null);
                       setPincodeError('Enter a valid 6-digit Indian pincode.');
@@ -398,7 +410,7 @@ export function ProductDetailModal({
               {pincodeError && <p className="mt-1.5 text-[11px] text-[#991B1B]">{pincodeError}</p>}
               {pincodeResult && (
                 <p className="mt-1.5 text-xs text-[#0B3B2B]">
-                  Estimated delivery: <strong>{pincodeResult.estimatedDateRange}</strong> ({pincodeResult.estimatedDays} · {pincodeResult.region}).
+                  Estimated delivery (not a guarantee): <strong>{pincodeResult.estimatedDateRange}</strong> ({pincodeResult.estimatedDays} · {pincodeResult.region}).
                 </p>
               )}
             </div>

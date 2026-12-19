@@ -3,6 +3,7 @@ import { db } from './index.ts';
 import {
   categories,
   communityPosts,
+  conciergeFaqs,
   coupons,
   productImages,
   productVariants,
@@ -27,22 +28,30 @@ async function runSeedIfEmpty(): Promise<void> {
   const existingSettings = await db.select({ value: count() }).from(shopSettings);
   if (Number(existingSettings[0]?.value ?? 0) === 0) {
     await db.insert(shopSettings).values({
-      shopName: 'Al-Hafiz Perfume',
+      shopName: process.env.STORE_NAME?.trim() || 'Al-Hafiz Perfume',
       tagline: 'Pure Artisanal Arabic Attars & Aged Oud Oils',
-      whatsappNumber: '919825012345',
-      supportEmail: 'concierge@alhafizperfume.in',
-      address: 'Zaveri Bazaar Heritage Lane, Mumbai & Surat, India',
+      whatsappNumber: (process.env.STORE_WHATSAPP || '').replace(/\D/g, ''),
+      supportEmail: process.env.STORE_EMAIL?.trim() || '',
+      address: process.env.STORE_ADDRESS?.trim() || '',
+      storeState: process.env.STORE_STATE?.trim() || 'Gujarat',
+      sameStateDeliveryDays: '2–4',
+      otherStateDeliveryDays: '4–7',
       freeDeliveryThreshold: 0,
       standardDeliveryCharge: 80,
       heroHeadline: 'Pure Aged Oud & Botanical Attars, Distilled Without Compromise',
       heroSubheadline:
         'Small-batch alcohol-free perfume oils matured in copper degs and sandalwood vessels. Delivered across India with one-minute guest checkout.',
-      promoBannerText: 'Use code HAFIZ10 for 10% off your first flacon',
-      upiId: '',
+      promoBannerText: '',
+      upiId: process.env.STORE_UPI_ID?.trim() || '',
       razorpayEnabled: true,
       codEnabled: false,
       newsletterSubscribersCount: 0,
     });
+  }
+
+  // Only seed demo catalog, reviews, coupons, and FAQs when SEED_DEMO=true
+  if (process.env.SEED_DEMO !== 'true') {
+    return;
   }
 
   const existingCategories = await db.select({ value: count() }).from(categories);
@@ -85,7 +94,7 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: true,
       isNewArrival: false,
       isGiftSet: false,
-      image: '/src/assets/images/attar_royal_oud_1796980164801.jpg',
+      image: '/src/assets/images/attar_royal_oud_1796980164801.webp',
       variants: [
         { sizeLabel: '3ml', price: 1190, compareAtPrice: 1350, stockQuantity: 24, sku: 'AHP-OUD-3' },
         { sizeLabel: '6ml', price: 2150, compareAtPrice: 2400, stockQuantity: 18, sku: 'AHP-OUD-6' },
@@ -109,7 +118,7 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: true,
       isNewArrival: false,
       isGiftSet: false,
-      image: '/src/assets/images/attar_white_musk_1796980163742.jpg',
+      image: '/src/assets/images/attar_white_musk_1796980163742.webp',
       variants: [
         { sizeLabel: '3ml', price: 490, compareAtPrice: null, stockQuantity: 45, sku: 'AHP-WMK-3' },
         { sizeLabel: '6ml', price: 890, compareAtPrice: null, stockQuantity: 36, sku: 'AHP-WMK-6' },
@@ -133,7 +142,7 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: false,
       isNewArrival: true,
       isGiftSet: false,
-      image: '/src/assets/images/attar_taif_rose_1796980163556.jpg',
+      image: '/src/assets/images/attar_taif_rose_1796980163556.webp',
       variants: [
         { sizeLabel: '3ml', price: 790, compareAtPrice: null, stockQuantity: 28, sku: 'AHP-ROS-3' },
         { sizeLabel: '6ml', price: 1450, compareAtPrice: null, stockQuantity: 19, sku: 'AHP-ROS-6' },
@@ -157,7 +166,7 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: true,
       isNewArrival: false,
       isGiftSet: false,
-      image: '/src/assets/images/attar_black_amber_1796980163483.jpg',
+      image: '/src/assets/images/attar_black_amber_1796980163483.webp',
       variants: [
         { sizeLabel: '3ml', price: 650, compareAtPrice: 740, stockQuantity: 30, sku: 'AHP-BMK-3' },
         { sizeLabel: '6ml', price: 1190, compareAtPrice: 1350, stockQuantity: 21, sku: 'AHP-BMK-6' },
@@ -181,7 +190,7 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: true,
       isNewArrival: true,
       isGiftSet: true,
-      image: '/src/assets/images/attar_gift_coffret_1796980165510.jpg',
+      image: '/src/assets/images/attar_gift_coffret_1796980165510.webp',
       variants: [
         { sizeLabel: '3 × 6ml Coffret', price: 3290, compareAtPrice: 3890, stockQuantity: 14, sku: 'AHP-GFT-18' },
         { sizeLabel: '3 × 12ml Reserve', price: 5890, compareAtPrice: 6900, stockQuantity: 7, sku: 'AHP-GFT-36' },
@@ -203,7 +212,7 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: false,
       isNewArrival: true,
       isGiftSet: false,
-      image: '/src/assets/images/hero_attar_collection_1796980164104.jpg',
+      image: '/src/assets/images/hero_attar_collection_1796980164104.webp',
       variants: [
         { sizeLabel: '3ml', price: 850, compareAtPrice: null, stockQuantity: 20, sku: 'AHP-AMB-3' },
         { sizeLabel: '6ml', price: 1550, compareAtPrice: null, stockQuantity: 16, sku: 'AHP-AMB-6' },
@@ -227,7 +236,7 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: false,
       isNewArrival: false,
       isGiftSet: false,
-      image: '/src/assets/images/attar_white_musk_1796980163742.jpg',
+      image: '/src/assets/images/attar_white_musk_1796980163742.webp',
       variants: [
         { sizeLabel: '3ml', price: 550, compareAtPrice: null, stockQuantity: 32, sku: 'AHP-WDY-3' },
         { sizeLabel: '6ml', price: 990, compareAtPrice: null, stockQuantity: 26, sku: 'AHP-WDY-6' },
@@ -251,7 +260,7 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: false,
       isNewArrival: true,
       isGiftSet: false,
-      image: '/src/assets/images/attar_taif_rose_1796980163556.jpg',
+      image: '/src/assets/images/attar_taif_rose_1796980163556.webp',
       variants: [
         { sizeLabel: '3ml', price: 480, compareAtPrice: null, stockQuantity: 28, sku: 'AHP-FRS-3' },
         { sizeLabel: '6ml', price: 860, compareAtPrice: null, stockQuantity: 20, sku: 'AHP-FRS-6' },
@@ -396,6 +405,26 @@ async function runSeedIfEmpty(): Promise<void> {
       isApproved: true,
       replyText:
         'Apply one drop of Musk Al-Sultan White Velvet on your wrists first, then half a swipe of Al-Shams Oud—it softens the smoke into creamy sandalwood.',
+    },
+  ]);
+
+  // Starter FAQs for offline Attar Concierge (demo only)
+  await db.insert(conciergeFaqs).values([
+    {
+      keywords: 'alcohol free, halal, non alcoholic, pure oil, sharab',
+      answerEn: 'All our attars are 100% alcohol-free concentrated perfume oils crafted in small batches for gentle skin wear and lasting aroma.',
+      answerHi: 'हमारे सभी इत्र 100% अल्कोहल-फ्री शुद्ध परफ्यूम ऑयल हैं, जो त्वचा के लिए कोमल और लंबे समय तक टिकने वाले हैं।',
+      answerGu: 'અમારા બધા અત્તર 100% આલ્કોહોલ-ફ્રી શુદ્ધ પરફ્યુમ ઓઈલ છે, જે ત્વચા માટે સૌમ્ય અને લાંબા સમય સુધી ટકે છે.',
+      sortOrder: 1,
+      isActive: true,
+    },
+    {
+      keywords: 'how to apply, lagane ka tarika, longevity, last long, ketli vaar, kitna tikta',
+      answerEn: 'Apply one small drop with the applicator wand on pulse points (wrists, behind ears, or collar). Avoid rubbing—pure oil warms naturally with your skin and lasts 8–14 hours.',
+      answerHi: 'कलाई, कान के पीछे या कॉलर पर बस एक बूंद लगाएं और रगड़ें नहीं। शुद्ध तेल त्वचा की गर्माहट के साथ 8–14 घंटे तक खुशबू देता है।',
+      answerGu: 'કાંડા, કાનની પાછળ અથવા કોલર પર ફક્ત એક ટીપું લગાવો અને ઘસશો નહીં. શુદ્ધ ઓઈલ 8–14 કલાક સુધી સુગંધ આપે છે.',
+      sortOrder: 2,
+      isActive: true,
     },
   ]);
 }

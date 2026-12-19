@@ -95,6 +95,13 @@ test('estimateDeliveryByPincode distinguishes metro hubs and rejects invalid pin
   const other = estimateDeliveryByPincode('781001', new Date('2026-12-18T00:00:00Z'));
   assert.equal(other?.serviceable, true);
   assert.equal(other?.estimatedDays, '4–7 business days');
+
+  const custom = estimateDeliveryByPincode('395003', new Date('2026-12-18T00:00:00Z'), {
+    storeState: 'Gujarat',
+    sameStateDeliveryDays: '1–2',
+    otherStateDeliveryDays: '5–8',
+  });
+  assert.equal(custom?.estimatedDays, '1–2 business days');
 });
 
 test('calculateInclusiveGst splits CGST and SGST accurately', () => {

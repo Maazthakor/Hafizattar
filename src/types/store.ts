@@ -101,17 +101,51 @@ export interface ShopSettingsDTO {
   shopName: string;
   tagline: string;
   whatsappNumber: string;
+  phoneDisplay?: string;
   supportEmail: string;
   address: string;
+  businessHours?: string;
+  storeState?: string;
+  sameStateDeliveryDays?: string;
+  otherStateDeliveryDays?: string;
   freeDeliveryThreshold: number;
   standardDeliveryCharge: number;
+  headerNavCollection?: string;
+  headerNavFinder?: string;
+  headerNavGifts?: string;
+  headerNavCommunity?: string;
+  headerNavAdmin?: string;
+  headerBagLabel?: string;
+  heroEyebrow?: string;
   heroHeadline: string;
   heroSubheadline: string;
+  heroCtaText?: string;
+  heroSecondaryCtaText?: string;
+  heroHighlights?: string;
   promoBannerText: string;
+  footerDescription?: string;
+  footerNewsletterTitle?: string;
+  footerNewsletterSubtitle?: string;
+  footerBottomText?: string;
+  footerCopyrightText?: string;
+  instagramUrl?: string;
+  facebookUrl?: string;
+  youtubeUrl?: string;
   upiId: string;
+  upiQrImageUrl?: string;
   razorpayEnabled: boolean;
   codEnabled: boolean;
   newsletterSubscribersCount: number;
+}
+
+export interface ConciergeFaqDTO {
+  id: number;
+  keywords: string;
+  answerEn: string;
+  answerHi: string;
+  answerGu: string;
+  sortOrder: number;
+  isActive: boolean;
 }
 
 export interface CartItem {

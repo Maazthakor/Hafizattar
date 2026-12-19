@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from 'react';
 import { Check, Heart, Plus, Scale, Share2 } from 'lucide-react';
-import { formatINR } from '../lib/imageUtils';
+import { formatINR, getResponsiveSrcSet } from '../lib/imageUtils';
 import type { ProductDTO, ProductVariantDTO } from '../types/store';
 
 interface ProductCardProps {
@@ -69,6 +69,8 @@ export const ProductCard = memo(function ProductCard({
           {!imgError && primaryImage ? (
             <img
               src={primaryImage}
+              srcSet={getResponsiveSrcSet(primaryImage)}
+              sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
               alt={product.name}
               loading="lazy"
               decoding="async"

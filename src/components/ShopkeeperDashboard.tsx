@@ -3,6 +3,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   ArrowLeft,
   BarChart3,
+  Bot,
   Camera,
   Copy,
   Download,
@@ -10,6 +11,7 @@ import {
   LogOut,
   MessageSquare,
   Package,
+  Pencil,
   Plus,
   Printer,
   Settings,
@@ -28,6 +30,7 @@ import type {
   AdminUserDTO,
   CategoryDTO,
   CommunityPostDTO,
+  ConciergeFaqDTO,
   CouponDTO,
   OrderDTO,
   ProductDTO,
@@ -50,6 +53,7 @@ type AdminTab =
   | 'inventory'
   | 'coupons'
   | 'community'
+  | 'faqs'
   | 'reports'
   | 'settings';
 
@@ -73,6 +77,13 @@ export function ShopkeeperDashboard({
   const [communityPosts, setCommunityPosts] = useState<CommunityPostDTO[]>([]);
   const [adminUsers, setAdminUsers] = useState<AdminUserDTO[]>([]);
   const [abandonedCarts, setAbandonedCarts] = useState<AbandonedCartDTO[]>([]);
+  const [faqs, setFaqs] = useState<ConciergeFaqDTO[]>([]);
+  const [editingFaqId, setEditingFaqId] = useState<number | null>(null);
+  const [faqKeywords, setFaqKeywords] = useState('');
+  const [faqAnswerEn, setFaqAnswerEn] = useState('');
+  const [faqAnswerHi, setFaqAnswerHi] = useState('');
+  const [faqAnswerGu, setFaqAnswerGu] = useState('');
+  const [faqActive, setFaqActive] = useState(true);
 
   const [editingProduct, setEditingProduct] = useState<ProductDTO | null>(null);
   const [productSearch, setProductSearch] = useState('');
@@ -147,6 +158,7 @@ export function ShopkeeperDashboard({
       setCommunityPosts(data.communityPosts);
       setAdminUsers(data.adminUsers);
       setAbandonedCarts(data.abandonedCarts || []);
+      setFaqs(data.faqs || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load dashboard.');
     } finally {
@@ -297,14 +309,14 @@ export function ShopkeeperDashboard({
       <div className="min-h-[75vh] flex items-center justify-center p-4">
         <div className="bg-[#FFFFFF] border border-[#141715]/12 rounded-2xl max-w-md w-full p-8 text-center space-y-5 shadow-sm">
           <div className="w-12 h-12 rounded-xl bg-[#0B3B2B] text-[#D4AF63] flex items-center justify-center mx-auto font-display text-2xl font-bold">
-            N
+            {(settings?.shopName || 'Al-Hafiz Perfume').charAt(0).toUpperCase()}
           </div>
           <div>
             <h1 className="font-display text-3xl font-semibold text-[#141715]">
               Shopkeeper Studio
             </h1>
             <p className="text-sm text-[#141715]/65 mt-2 leading-relaxed">
-              Sign in with your Google store account to upload bottle photos, manage stock, and process customer orders.
+              Sign in with the authorized store owner Google account (<span className="font-mono text-xs text-[#141715]">thakormaaz9@gmail.com</span>) to edit header, footer, products, stock, and orders.
             </p>
           </div>
           <button
@@ -321,6 +333,43 @@ export function ShopkeeperDashboard({
           >
             ← Return to Customer Storefront
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  if ((user.email ?? '').trim().toLowerCase() !== 'thakormaaz9@gmail.com') {
+    return (
+      <div className="min-h-[75vh] flex items-center justify-center p-4">
+        <div className="bg-[#FFFFFF] border border-[#991B1B]/25 rounded-2xl max-w-md w-full p-8 text-center space-y-5 shadow-sm">
+          <h1 className="font-display text-2xl font-semibold text-[#991B1B]">
+            Access Denied
+          </h1>
+          <p className="text-sm text-[#141715]/75 leading-relaxed">
+            Signed in as <span className="font-mono text-xs">{user.email}</span>. This storefront admin panel is strictly locked to <span className="font-mono text-xs font-semibold">thakormaaz9@gmail.com</span> only.
+          </p>
+          <div className="flex flex-col gap-2.5">
+            <button
+              type="button"
+              onClick={async () => {
+                await logOut();
+                await signInWithGoogle();
+              }}
+              className="w-full py-2.5 px-4 text-sm font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-xl hover:bg-[#092A20] cursor-pointer"
+            >
+              Switch Google Account
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                await logOut();
+                onBackToStore();
+              }}
+              className="text-xs font-medium text-[#141715]/65 hover:text-[#141715] underline cursor-pointer"
+            >
+              Sign Out & Return to Storefront
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -345,6 +394,7 @@ export function ShopkeeperDashboard({
     { id: 'inventory', label: 'Inventory', icon: <Warehouse className="w-4 h-4" /> },
     { id: 'coupons', label: 'Coupons', icon: <Tag className="w-4 h-4" /> },
     { id: 'community', label: 'Community', icon: <MessageSquare className="w-4 h-4" /> },
+    { id: 'faqs', label: 'Bot FAQs', icon: <Bot className="w-4 h-4" /> },
     { id: 'reports', label: 'Sales Reports', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
@@ -454,8 +504,15 @@ export function ShopkeeperDashboard({
         )}
 
         {error && (
-          <div className="mb-6 bg-[#FEE2E2] text-[#991B1B] px-4 py-3 rounded-xl text-xs font-medium">
-            {error}
+          <div className="mb-6 bg-[#FEE2E2] text-[#991B1B] px-4 py-3 rounded-xl text-xs font-medium flex flex-wrap items-center justify-between gap-2">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => logOut()}
+              className="underline font-semibold cursor-pointer"
+            >
+              Sign Out
+            </button>
           </div>
         )}
 
@@ -799,6 +856,11 @@ export function ShopkeeperDashboard({
                         {ord.paymentMethod} · Payment: {ord.paymentStatus}
                         {ord.upiReference ? ` (UTR: ${ord.upiReference})` : ''}
                       </div>
+                      {ord.paymentMethod === 'UPI' && ord.paymentStatus !== 'paid' && ord.orderStatus !== 'Cancelled' && (
+                        <div className="inline-block mt-1 px-2 py-0.5 text-[10px] font-semibold rounded bg-[#FEF3C7] text-[#92400E]">
+                          Awaiting WhatsApp Screenshot
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -854,6 +916,15 @@ export function ShopkeeperDashboard({
                     </div>
 
                     <div className="flex flex-wrap gap-2">
+                      {ord.paymentMethod === 'UPI' && ord.paymentStatus !== 'paid' && ord.orderStatus !== 'Cancelled' && (
+                        <button
+                          type="button"
+                          onClick={() => handleOrderStatus(ord.id, 'Confirmed', 'paid')}
+                          className="px-3 py-1.5 text-xs font-semibold bg-[#16A34A] hover:bg-[#15803D] text-white rounded-lg cursor-pointer"
+                        >
+                          Verify Screenshot & Mark Paid
+                        </button>
+                      )}
                       <a
                         href={getWhatsAppCustomerHref(ord)}
                         target="_blank"
@@ -1406,7 +1477,7 @@ export function ShopkeeperDashboard({
         ) : activeTab === 'settings' && settingsForm ? (
           <div className="space-y-8 max-w-4xl">
             <h1 className="font-display text-3xl font-semibold text-[#141715]">
-              Store Settings & Super Admin
+              Store Settings, Header & Footer
             </h1>
 
             {(!settingsForm.upiId.trim() ||
@@ -1427,203 +1498,840 @@ export function ShopkeeperDashboard({
                 if (res.ok) {
                   await loadDashboard();
                   onCatalogMutated();
-                  showToast('Store settings saved.');
+                  showToast('Store settings, header & footer saved.');
+                } else {
+                  const errData = await res.json().catch(() => ({}));
+                  showToast(errData.error || 'Could not save settings.');
                 }
               }}
-              className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-4"
+              className="space-y-6"
             >
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* 1. Brand & Contact Info */}
+              <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-4">
+                <h2 className="font-display text-xl font-semibold text-[#141715]">
+                  Brand & Contact Information
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Shop Name (Header & Footer Logo Text)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.shopName}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, shopName: e.target.value })
+                      }
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Brand Tagline
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.tagline}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, tagline: e.target.value })
+                      }
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Support Email
+                    </label>
+                    <input
+                      type="email"
+                      value={settingsForm.supportEmail}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, supportEmail: e.target.value })
+                      }
+                      placeholder="support@yourdomain.com"
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      WhatsApp Number (digits with country code, e.g. 91XXXXXXXXXX)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.whatsappNumber}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, whatsappNumber: e.target.value })
+                      }
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Display Phone Number (shown in Footer)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.phoneDisplay ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, phoneDisplay: e.target.value })
+                      }
+                      placeholder="+91 XXXXX XXXXX"
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Business Hours
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.businessHours ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, businessHours: e.target.value })
+                      }
+                      placeholder="Mon–Sat, 10 AM – 8 PM IST"
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
-                    Shop Name
+                    Business Address
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={settingsForm.address}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, address: e.target.value })
+                    }
+                    placeholder="Street, City, State, PIN"
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                  />
+                </div>
+              </div>
+
+              {/* 2. Header & Navigation */}
+              <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-4">
+                <h2 className="font-display text-xl font-semibold text-[#141715]">
+                  Header & Navigation Bar
+                </h2>
+                <div>
+                  <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                    Top Announcement / Promo Banner (leave blank to hide)
                   </label>
                   <input
                     type="text"
-                    value={settingsForm.shopName}
+                    value={settingsForm.promoBannerText}
                     onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, shopName: e.target.value })
+                      setSettingsForm({ ...settingsForm, promoBannerText: e.target.value })
+                    }
+                    placeholder="e.g. Free shipping on orders above ₹1,500"
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                  />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Nav Link 1 (Collection)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.headerNavCollection ?? 'Collection'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, headerNavCollection: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Nav Link 2 (Finder)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.headerNavFinder ?? 'Fragrance Finder'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, headerNavFinder: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Nav Link 3 (Gifts)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.headerNavGifts ?? 'Gift Sets'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, headerNavGifts: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Nav Link 4 (Community)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.headerNavCommunity ?? 'Community'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, headerNavCommunity: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Nav Link 5 (Admin)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.headerNavAdmin ?? 'Shopkeeper'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, headerNavAdmin: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Bag Button Label
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.headerBagLabel ?? 'Bag'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, headerBagLabel: e.target.value })
+                      }
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Hero Banner */}
+              <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-4">
+                <h2 className="font-display text-xl font-semibold text-[#141715]">
+                  Hero Section
+                </h2>
+                <div>
+                  <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                    Eyebrow Text (above headline)
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.heroEyebrow ?? 'Mumbai · Surat · Kannauj Heritage Craft'}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, heroEyebrow: e.target.value })
                     }
                     className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
-                    WhatsApp Number (with country code, e.g. 919825012345)
+                    Hero Headline
                   </label>
                   <input
                     type="text"
-                    value={settingsForm.whatsappNumber}
+                    value={settingsForm.heroHeadline}
                     onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, whatsappNumber: e.target.value })
+                      setSettingsForm({ ...settingsForm, heroHeadline: e.target.value })
                     }
-                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono"
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
-                    Shop UPI ID
+                    Hero Subheadline
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={settingsForm.heroSubheadline}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, heroSubheadline: e.target.value })
+                    }
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Primary Button Label
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.heroCtaText ?? 'Explore Collection'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, heroCtaText: e.target.value })
+                      }
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Secondary Button Label
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.heroSecondaryCtaText ?? 'Fragrance Finder'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, heroSecondaryCtaText: e.target.value })
+                      }
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                    Hero Highlights (separate items with ·)
                   </label>
                   <input
                     type="text"
-                    value={settingsForm.upiId}
+                    value={settingsForm.heroHighlights ?? '100% Alcohol-Free Oils · 3ml to 24ml Crystal Flacons · One-Minute Guest Checkout'}
                     onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, upiId: e.target.value })
+                      setSettingsForm({ ...settingsForm, heroHighlights: e.target.value })
                     }
-                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
-                    Free Shipping Threshold (₹, 0 = disabled)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={settingsForm.freeDeliveryThreshold}
-                    onChange={(e) =>
-                      setSettingsForm({
-                        ...settingsForm,
-                        freeDeliveryThreshold: Number(e.target.value),
-                      })
-                    }
-                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
-                    Standard Delivery Charge (₹)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={settingsForm.standardDeliveryCharge}
-                    onChange={(e) =>
-                      setSettingsForm({
-                        ...settingsForm,
-                        standardDeliveryCharge: Number(e.target.value),
-                      })
-                    }
-                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
-                  Hero Headline
-                </label>
-                <input
-                  type="text"
-                  value={settingsForm.heroHeadline}
-                  onChange={(e) =>
-                    setSettingsForm({ ...settingsForm, heroHeadline: e.target.value })
-                  }
-                  className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
-                />
+              {/* 4. Footer & Social Links */}
+              <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-4">
+                <h2 className="font-display text-xl font-semibold text-[#141715]">
+                  Footer & Social Links
+                </h2>
+                <div>
+                  <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                    Footer About Description (optional — defaults to Tagline + Address)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={settingsForm.footerDescription ?? ''}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, footerDescription: e.target.value })
+                    }
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Newsletter Title
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.footerNewsletterTitle ?? 'Private Reserve Batch Alerts'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, footerNewsletterTitle: e.target.value })
+                      }
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Newsletter Subtitle
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.footerNewsletterSubtitle ?? 'Receive seasonal Taif rose harvest & aged oud release notes.'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, footerNewsletterSubtitle: e.target.value })
+                      }
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Copyright Line (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.footerCopyrightText ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, footerCopyrightText: e.target.value })
+                      }
+                      placeholder={`© ${new Date().getFullYear()} ${settingsForm.shopName}. All rights reserved.`}
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Footer Bottom-Right Text
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.footerBottomText ?? 'Pure Alcohol-Free Attars · Razorpay & UPI Online Checkout'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, footerBottomText: e.target.value })
+                      }
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Instagram URL
+                    </label>
+                    <input
+                      type="url"
+                      value={settingsForm.instagramUrl ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, instagramUrl: e.target.value })
+                      }
+                      placeholder="https://instagram.com/..."
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Facebook URL
+                    </label>
+                    <input
+                      type="url"
+                      value={settingsForm.facebookUrl ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, facebookUrl: e.target.value })
+                      }
+                      placeholder="https://facebook.com/..."
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      YouTube URL
+                    </label>
+                    <input
+                      type="url"
+                      value={settingsForm.youtubeUrl ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, youtubeUrl: e.target.value })
+                      }
+                      placeholder="https://youtube.com/..."
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
-                  Top Promo Banner
-                </label>
-                <input
-                  type="text"
-                  value={settingsForm.promoBannerText}
-                  onChange={(e) =>
-                    setSettingsForm({ ...settingsForm, promoBannerText: e.target.value })
-                  }
-                  className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
-                />
+              {/* 5. Delivery & Payments */}
+              <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-4">
+                <h2 className="font-display text-xl font-semibold text-[#141715]">
+                  Delivery & Payments
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Shop UPI ID (auto-generates QR code with exact order amount)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.upiId}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, upiId: e.target.value })
+                      }
+                      placeholder="yourname@okicici"
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 bg-[#F9F6F0] border border-[#141715]/12 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center gap-4">
+                    {settingsForm.upiQrImageUrl ? (
+                      <img
+                        src={settingsForm.upiQrImageUrl}
+                        alt="Uploaded UPI QR code"
+                        className="w-28 h-28 object-contain rounded-lg border border-[#141715]/10 bg-white p-1 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-28 h-28 rounded-lg border border-dashed border-[#141715]/25 bg-white/70 flex items-center justify-center text-[11px] text-center text-[#141715]/50 px-2 shrink-0">
+                        Auto QR from UPI ID
+                      </div>
+                    )}
+                    <div className="space-y-2 text-xs">
+                      <div className="font-semibold text-[#141715]">
+                        Custom UPI QR Code Image (Optional)
+                      </div>
+                      <p className="text-[#141715]/65 leading-relaxed">
+                        Upload your PhonePe / GPay / Paytm merchant QR image (PNG, JPG, or WebP, max 2 MB). If left empty, checkout automatically generates a live QR code from your Shop UPI ID with the exact order total pre-filled.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B3B2B] text-white font-semibold cursor-pointer hover:bg-[#092A20]">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Upload QR Image</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              if (file.size > 2 * 1024 * 1024) {
+                                showToast('QR image must be 2 MB or smaller.');
+                                return;
+                              }
+                              const reader = new FileReader();
+                              reader.onload = () => {
+                                if (typeof reader.result === 'string') {
+                                  setSettingsForm((prev) =>
+                                    prev ? { ...prev, upiQrImageUrl: reader.result as string } : prev,
+                                  );
+                                }
+                              };
+                              reader.readAsDataURL(file);
+                            }}
+                          />
+                        </label>
+                        {settingsForm.upiQrImageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setSettingsForm({ ...settingsForm, upiQrImageUrl: '' })}
+                            className="px-3 py-1.5 rounded-lg border border-[#991B1B]/30 text-[#991B1B] font-semibold cursor-pointer hover:bg-[#FEE2E2]"
+                          >
+                            Remove Custom QR
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Free Shipping Threshold (₹, 0 = disabled)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={settingsForm.freeDeliveryThreshold}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          freeDeliveryThreshold: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Standard Delivery Charge (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={settingsForm.standardDeliveryCharge}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          standardDeliveryCharge: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Store State (for delivery estimate)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.storeState ?? 'Gujarat'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, storeState: e.target.value })
+                      }
+                      placeholder="Gujarat"
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Same-State Estimated Days
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.sameStateDeliveryDays ?? '2–4'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, sameStateDeliveryDays: e.target.value })
+                      }
+                      placeholder="2–4"
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Rest of India Estimated Days
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.otherStateDeliveryDays ?? '4–7'}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, otherStateDeliveryDays: e.target.value })
+                      }
+                      placeholder="4–7"
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-6 pt-2 text-xs font-medium text-[#141715]">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settingsForm.razorpayEnabled)}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, razorpayEnabled: e.target.checked })
+                      }
+                    />
+                    <span>Enable Razorpay Checkout</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settingsForm.codEnabled)}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, codEnabled: e.target.checked })
+                      }
+                    />
+                    <span>Enable Cash on Delivery (COD)</span>
+                  </label>
+                </div>
               </div>
 
               <button
                 type="submit"
-                className="px-5 py-2.5 text-xs font-semibold bg-[#0B3B2B] text-white rounded-lg cursor-pointer"
+                className="px-6 py-3 text-xs font-semibold bg-[#0B3B2B] text-white rounded-lg hover:bg-[#092A20] cursor-pointer"
               >
-                Save Settings
+                Save All Store Settings
               </button>
             </form>
 
-            {currentAdmin?.role === 'super_admin' && (
-              <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-4">
-                <h2 className="font-display text-xl font-semibold">Admin Access Management</h2>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const res = await authFetch('/api/admin/users', {
-                      method: 'POST',
-                      body: JSON.stringify({
-                        email: newAdminEmail,
-                        displayName: newAdminName,
-                        role: newAdminRole,
-                      }),
-                    });
-                    if (res.ok) {
-                      setNewAdminEmail('');
-                      setNewAdminName('');
-                      await loadDashboard();
-                      showToast('Admin invited.');
-                    }
-                  }}
-                  className="flex flex-wrap gap-2"
-                >
-                  <input
-                    type="email"
-                    required
-                    value={newAdminEmail}
-                    onChange={(e) => setNewAdminEmail(e.target.value)}
-                    placeholder="Google Email"
-                    className="flex-1 min-w-[180px] px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
-                  />
-                  <input
-                    type="text"
-                    value={newAdminName}
-                    onChange={(e) => setNewAdminName(e.target.value)}
-                    placeholder="Name"
-                    className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
-                  />
-                  <select
-                    value={newAdminRole}
-                    onChange={(e) =>
-                      setNewAdminRole(e.target.value as 'shopkeeper' | 'super_admin')
-                    }
-                    className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
-                  >
-                    <option value="shopkeeper">Shopkeeper</option>
-                    <option value="super_admin">Super Admin</option>
-                  </select>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 text-xs font-semibold bg-[#141715] text-white rounded-lg cursor-pointer"
-                  >
-                    Add Admin
-                  </button>
-                </form>
+            <div className="bg-[#FFFFFF] border border-[#0B3B2B]/20 rounded-xl p-6 space-y-2">
+              <h2 className="font-display text-xl font-semibold text-[#141715]">
+                Owner Access Lock
+              </h2>
+              <p className="text-xs text-[#141715]/70 leading-relaxed">
+                Admin access for this storefront is strictly restricted to the verified Google account{' '}
+                <span className="font-mono font-semibold text-[#0B3B2B]">thakormaaz9@gmail.com</span>. No other email can sign in to the Shopkeeper Studio or modify store settings.
+              </p>
+            </div>
+          </div>
+        ) : activeTab === 'faqs' ? (
+          <div className="space-y-6 max-w-4xl">
+            <div>
+              <h1 className="font-display text-3xl font-semibold text-[#141715]">
+                Offline Concierge FAQs
+              </h1>
+              <p className="text-xs text-[#141715]/65 mt-1">
+                Teach the offline Attar Concierge instant replies in English, Hindi, and Gujarati without any API cost.
+              </p>
+            </div>
 
-                <div className="divide-y divide-[#141715]/8 text-xs">
-                  {adminUsers.map((au) => (
-                    <div key={au.id} className="py-2.5 flex items-center justify-between">
-                      <div>
-                        <span className="font-semibold">{au.displayName}</span> · {au.email} (
-                        {au.role})
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!faqKeywords.trim() || !faqAnswerEn.trim()) return;
+                const payload = {
+                  keywords: faqKeywords.trim(),
+                  answerEn: faqAnswerEn.trim(),
+                  answerHi: faqAnswerHi.trim(),
+                  answerGu: faqAnswerGu.trim(),
+                  isActive: faqActive,
+                };
+                const res = await authFetch(
+                  editingFaqId ? `/api/admin/faqs/${editingFaqId}` : '/api/admin/faqs',
+                  {
+                    method: editingFaqId ? 'PUT' : 'POST',
+                    body: JSON.stringify(payload),
+                  },
+                );
+                if (res.ok) {
+                  setEditingFaqId(null);
+                  setFaqKeywords('');
+                  setFaqAnswerEn('');
+                  setFaqAnswerHi('');
+                  setFaqAnswerGu('');
+                  setFaqActive(true);
+                  await loadDashboard();
+                  onCatalogMutated();
+                  showToast(editingFaqId ? 'FAQ updated.' : 'FAQ added.');
+                } else {
+                  const err = await res.json().catch(() => ({}));
+                  showToast(err.error || 'Could not save FAQ.');
+                }
+              }}
+              className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-xl font-semibold">
+                  {editingFaqId ? 'Edit FAQ Entry' : 'Add New FAQ Entry'}
+                </h2>
+                {editingFaqId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingFaqId(null);
+                      setFaqKeywords('');
+                      setFaqAnswerEn('');
+                      setFaqAnswerHi('');
+                      setFaqAnswerGu('');
+                      setFaqActive(true);
+                    }}
+                    className="text-xs text-[#141715]/60 hover:text-[#141715] underline cursor-pointer"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                  Trigger Keywords (comma-separated, e.g. longevity, kitne ghante, last, ketla kalak)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={faqKeywords}
+                  onChange={(e) => setFaqKeywords(e.target.value)}
+                  placeholder="longevity, long lasting, kitne ghante, ketla kalak"
+                  className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                    Answer — English *
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={faqAnswerEn}
+                    onChange={(e) => setFaqAnswerEn(e.target.value)}
+                    placeholder="Pure alcohol-free attars typically last 8–12 hours on skin..."
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                    Answer — हिंदी (Hindi / Hinglish)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={faqAnswerHi}
+                    onChange={(e) => setFaqAnswerHi(e.target.value)}
+                    placeholder="Optional Hindi reply (falls back to English if blank)"
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                    Answer — ગુજરાતી (Gujarati)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={faqAnswerGu}
+                    onChange={(e) => setFaqAnswerGu(e.target.value)}
+                    placeholder="Optional Gujarati reply (falls back to English if blank)"
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 text-xs text-[#141715]/80 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={faqActive}
+                    onChange={(e) => setFaqActive(e.target.checked)}
+                    className="rounded border-[#141715]/25"
+                  />
+                  <span>Active in chatbot</span>
+                </label>
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 text-xs font-semibold bg-[#0B3B2B] text-white rounded-lg cursor-pointer"
+                >
+                  {editingFaqId ? 'Update FAQ' : 'Save FAQ'}
+                </button>
+              </div>
+            </form>
+
+            <div className="space-y-3">
+              {faqs.length === 0 ? (
+                <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 text-xs text-[#141715]/60">
+                  No custom FAQs yet. Add one above to teach the offline Attar Concierge store-specific answers.
+                </div>
+              ) : (
+                faqs.map((faq) => (
+                  <div
+                    key={faq.id}
+                    className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-5 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-semibold text-[#0B3B2B]">
+                            {faq.keywords}
+                          </span>
+                          {!faq.isActive && (
+                            <span className="text-[10px] font-semibold text-[#92400E] bg-[#FEF3C7] px-2 py-0.5 rounded">
+                              Paused
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#141715]/80">
+                          <strong>EN:</strong> {faq.answerEn}
+                        </p>
+                        {faq.answerHi && (
+                          <p className="text-xs text-[#141715]/75">
+                            <strong>हिं:</strong> {faq.answerHi}
+                          </p>
+                        )}
+                        {faq.answerGu && (
+                          <p className="text-xs text-[#141715]/75">
+                            <strong>ગુજ:</strong> {faq.answerGu}
+                          </p>
+                        )}
                       </div>
-                      {au.id !== currentAdmin.id && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingFaqId(faq.id);
+                            setFaqKeywords(faq.keywords);
+                            setFaqAnswerEn(faq.answerEn);
+                            setFaqAnswerHi(faq.answerHi);
+                            setFaqAnswerGu(faq.answerGu);
+                            setFaqActive(faq.isActive);
+                          }}
+                          aria-label="Edit FAQ"
+                          className="p-2 rounded-lg text-[#141715]/70 hover:bg-[#F9F6F0] cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={async () => {
-                            await authFetch(`/api/admin/users/${au.id}`, { method: 'DELETE' });
-                            await loadDashboard();
+                            const res = await authFetch(`/api/admin/faqs/${faq.id}`, {
+                              method: 'DELETE',
+                            });
+                            if (res.ok) {
+                              await loadDashboard();
+                              onCatalogMutated();
+                              showToast('FAQ deleted.');
+                            }
                           }}
-                          className="text-[#991B1B] cursor-pointer"
+                          aria-label="Delete FAQ"
+                          className="p-2 rounded-lg text-[#991B1B] hover:bg-[#FEE2E2]/50 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
-                      )}
+                      </div>
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         ) : null}
 

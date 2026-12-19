@@ -1,8 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Menu, ShoppingBag, X } from 'lucide-react';
 
+export interface TopBarLabels {
+  collection?: string;
+  finder?: string;
+  gifts?: string;
+  community?: string;
+  admin?: string;
+  bag?: string;
+}
+
 interface TopBarProps {
   shopName: string;
+  navLabels?: TopBarLabels;
   cartCount: number;
   cartPulseKey?: number;
   activeView: 'store' | 'admin';
@@ -14,6 +24,7 @@ interface TopBarProps {
 
 export function TopBar({
   shopName,
+  navLabels,
   cartCount,
   cartPulseKey = 0,
   activeView,
@@ -24,6 +35,13 @@ export function TopBar({
 }: TopBarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isPulsing, setIsPulsing] = useState(false);
+
+  const labelCollection = navLabels?.collection?.trim() || 'Collection';
+  const labelFinder = navLabels?.finder?.trim() || 'Fragrance Finder';
+  const labelGifts = navLabels?.gifts?.trim() || 'Gift Sets';
+  const labelCommunity = navLabels?.community?.trim() || 'Community';
+  const labelAdmin = navLabels?.admin?.trim() || 'Shopkeeper';
+  const labelBag = navLabels?.bag?.trim() || 'Bag';
 
   useEffect(() => {
     if (cartPulseKey <= 0) return;
@@ -56,28 +74,28 @@ export function TopBar({
             onClick={() => onNavigateSection('collection')}
             className="hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Collection
+            {labelCollection}
           </button>
           <button
             type="button"
             onClick={onOpenFragranceFinder}
             className="hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Fragrance Finder
+            {labelFinder}
           </button>
           <button
             type="button"
             onClick={() => onNavigateSection('gift-sets')}
             className="hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Gift Sets
+            {labelGifts}
           </button>
           <button
             type="button"
             onClick={() => onNavigateSection('community')}
             className="hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Community
+            {labelCommunity}
           </button>
           <button
             type="button"
@@ -86,7 +104,7 @@ export function TopBar({
               activeView === 'admin' ? 'text-[#0B3B2B] font-semibold underline' : ''
             }`}
           >
-            Shopkeeper
+            {labelAdmin}
           </button>
         </nav>
 
@@ -103,7 +121,7 @@ export function TopBar({
                 isPulsing ? 'scale-110 text-[#D4AF63]' : ''
               }`}
             />
-            <span>Bag</span>
+            <span>{labelBag}</span>
             <span
               key={cartPulseKey}
               className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-md text-[11px] font-bold tabular-nums transition-colors ${
@@ -134,35 +152,35 @@ export function TopBar({
             onClick={() => handleNav(() => onNavigateSection('collection'))}
             className="text-left py-2.5 px-2 text-sm font-medium text-[#141715] hover:bg-[#141715]/5 rounded-md"
           >
-            Collection
+            {labelCollection}
           </button>
           <button
             type="button"
             onClick={() => handleNav(onOpenFragranceFinder)}
             className="text-left py-2.5 px-2 text-sm font-medium text-[#141715] hover:bg-[#141715]/5 rounded-md"
           >
-            Fragrance Finder
+            {labelFinder}
           </button>
           <button
             type="button"
             onClick={() => handleNav(() => onNavigateSection('gift-sets'))}
             className="text-left py-2.5 px-2 text-sm font-medium text-[#141715] hover:bg-[#141715]/5 rounded-md"
           >
-            Gift Sets
+            {labelGifts}
           </button>
           <button
             type="button"
             onClick={() => handleNav(() => onNavigateSection('community'))}
             className="text-left py-2.5 px-2 text-sm font-medium text-[#141715] hover:bg-[#141715]/5 rounded-md"
           >
-            Community
+            {labelCommunity}
           </button>
           <button
             type="button"
             onClick={() => handleNav(onOpenShopkeeper)}
             className="text-left py-2.5 px-2 text-sm font-semibold text-[#0B3B2B] hover:bg-[#0B3B2B]/5 rounded-md"
           >
-            Shopkeeper Studio
+            {labelAdmin}
           </button>
         </div>
       )}

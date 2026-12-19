@@ -10,15 +10,18 @@ import {
   Scale,
   Search,
   Send,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { ProductCard } from './components/ProductCard';
 import { TopBar } from './components/TopBar';
-import { formatINR } from './lib/imageUtils';
+import { formatINR, getResponsiveSrcSet } from './lib/imageUtils';
 import type {
   CartItem,
   CategoryDTO,
   CommunityPostDTO,
+  ConciergeFaqDTO,
+  CouponDTO,
   ProductDTO,
   ProductVariantDTO,
   ShopSettingsDTO,
@@ -47,6 +50,9 @@ const ShopkeeperDashboard = lazy(() =>
 );
 const PolicyModal = lazy(() =>
   import('./components/PolicyModal').then((m) => ({ default: m.PolicyModal })),
+);
+const AttarConciergeChat = lazy(() =>
+  import('./components/AttarConciergeChat').then((m) => ({ default: m.AttarConciergeChat })),
 );
 import type { PolicyKey } from './components/PolicyModal';
 
@@ -78,22 +84,48 @@ export default function App() {
     id: 1,
     shopName: 'Al-Hafiz Perfume',
     tagline: 'Pure Artisanal Arabic Attars & Aged Oud Oils',
-    whatsappNumber: '919825012345',
-    supportEmail: 'concierge@alhafizperfume.in',
-    address: 'Zaveri Bazaar Heritage Lane, Mumbai & Surat, India',
+    whatsappNumber: '',
+    phoneDisplay: '',
+    supportEmail: '',
+    address: '',
+    businessHours: '',
+    storeState: 'Gujarat',
+    sameStateDeliveryDays: '2–4',
+    otherStateDeliveryDays: '4–7',
     freeDeliveryThreshold: 0,
     standardDeliveryCharge: 80,
+    headerNavCollection: 'Collection',
+    headerNavFinder: 'Fragrance Finder',
+    headerNavGifts: 'Gift Sets',
+    headerNavCommunity: 'Community',
+    headerNavAdmin: 'Shopkeeper',
+    headerBagLabel: 'Bag',
+    heroEyebrow: 'Mumbai · Surat · Kannauj Heritage Craft',
     heroHeadline: 'Pure Aged Oud & Botanical Attars, Distilled Without Compromise',
     heroSubheadline:
       'Small-batch alcohol-free perfume oils matured in copper degs and sandalwood vessels. Delivered across India with one-minute guest checkout.',
-    promoBannerText: 'Use code HAFIZ10 for 10% off your first flacon',
+    heroCtaText: 'Explore Collection',
+    heroSecondaryCtaText: 'Fragrance Finder',
+    heroHighlights: '100% Alcohol-Free Oils · 3ml to 24ml Crystal Flacons · One-Minute Guest Checkout',
+    promoBannerText: '',
+    footerDescription: '',
+    footerNewsletterTitle: 'Private Reserve Batch Alerts',
+    footerNewsletterSubtitle: 'Receive seasonal Taif rose harvest & aged oud release notes.',
+    footerBottomText: 'Pure Alcohol-Free Attars · Razorpay & UPI Online Checkout',
+    footerCopyrightText: '',
+    instagramUrl: '',
+    facebookUrl: '',
+    youtubeUrl: '',
     upiId: '',
+    upiQrImageUrl: '',
     razorpayEnabled: true,
     codEnabled: false,
     newsletterSubscribersCount: 0,
   });
   const [categories, setCategories] = useState<CategoryDTO[]>([]);
   const [products, setProducts] = useState<ProductDTO[]>([]);
+  const [coupons, setCoupons] = useState<CouponDTO[]>([]);
+  const [faqs, setFaqs] = useState<ConciergeFaqDTO[]>([]);
   const [communityPosts, setCommunityPosts] = useState<CommunityPostDTO[]>([]);
   const [razorpayConfigured, setRazorpayConfigured] = useState(false);
 
@@ -139,6 +171,8 @@ export default function App() {
   const [showCompare, setShowCompare] = useState(false);
   const [showTracker, setShowTracker] = useState(false);
   const [activePolicy, setActivePolicy] = useState<PolicyKey | null>(null);
+  const [showConcierge, setShowConcierge] = useState(false);
+  const [hasOpenedConcierge, setHasOpenedConcierge] = useState(false);
   const [cartFeedback, setCartFeedback] = useState('');
   const [cartPulseKey, setCartPulseKey] = useState(0);
   const [promoCopied, setPromoCopied] = useState(false);
@@ -180,12 +214,16 @@ export default function App() {
       if (data.settings) setSettings(data.settings);
       setCategories(data.categories || []);
       setProducts(data.products || []);
+      setCoupons(data.coupons || []);
+      setFaqs(data.faqs || []);
       setCommunityPosts(data.communityPosts || []);
       setRazorpayConfigured(Boolean(data.razorpayConfigured));
 
-      // Deep-link support for ?product=slug&size=6ml or ?track=ORDER_CODE
+      // Deep-link support for /product/:slug, ?product=slug&size=6ml, /privacy|/refund|/shipping|/terms, or ?track=ORDER_CODE
       const params = new URLSearchParams(window.location.search);
-      const slugParam = params.get('product');
+      const pathname = window.location.pathname;
+      const pathProductMatch = pathname.match(/^\/product\/([^/]+)\/?$/);
+      const slugParam = pathProductMatch ? decodeURIComponent(pathProductMatch[1]) : params.get('product');
       const sizeParam = params.get('size') || undefined;
       if (slugParam && Array.isArray(data.products)) {
         const match = (data.products as ProductDTO[]).find((p) => p.slug === slugParam);
@@ -193,6 +231,15 @@ export default function App() {
           setInitialDetailSize(sizeParam);
           setSelectedProduct(match);
         }
+      }
+      const policyMap: Record<string, PolicyKey> = {
+        '/privacy': 'privacy',
+        '/refund': 'refund',
+        '/shipping': 'shipping',
+        '/terms': 'terms',
+      };
+      if (policyMap[pathname]) {
+        setActivePolicy(policyMap[pathname]);
       }
       if (params.get('track')) {
         setShowTracker(true);
@@ -208,27 +255,96 @@ export default function App() {
     fetchStorefront();
   }, [fetchStorefront]);
 
-  // Dynamic SEO title, description & Product JSON-LD structured data
+  // Keep modal state synced with browser back/forward navigation
   useEffect(() => {
+    const onPopState = () => {
+      const pathname = window.location.pathname;
+      const productMatch = pathname.match(/^\/product\/([^/]+)\/?$/);
+      if (productMatch) {
+        const slug = decodeURIComponent(productMatch[1]);
+        const found = products.find((p) => p.slug === slug) ?? null;
+        setSelectedProduct(found);
+        setActivePolicy(null);
+        return;
+      }
+      const policyMap: Record<string, PolicyKey> = {
+        '/privacy': 'privacy',
+        '/refund': 'refund',
+        '/shipping': 'shipping',
+        '/terms': 'terms',
+      };
+      if (policyMap[pathname]) {
+        setSelectedProduct(null);
+        setActivePolicy(policyMap[pathname]);
+        return;
+      }
+      setSelectedProduct(null);
+      setActivePolicy(null);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [products]);
+
+  // Dynamic SEO title, Open Graph image tags, canonical URL & Product JSON-LD structured data
+  useEffect(() => {
+    const origin = window.location.origin;
     const defaultTitle = `${settings.shopName} — Artisanal Arabic Attars & Perfume Oils`;
-    const defaultDesc = settings.heroSubheadline || settings.tagline;
-    const descEl = document.querySelector('meta[name="description"]');
+    const defaultDesc = (settings.heroSubheadline || settings.tagline).slice(0, 155);
+    const defaultOgImage = `${origin}/api/og/default`;
+
+    const setMeta = (selector: string, attrs: Record<string, string>, content: string) => {
+      let el = document.head.querySelector(selector);
+      if (!el) {
+        el = document.createElement('meta');
+        for (const [k, v] of Object.entries(attrs)) {
+          el.setAttribute(k, v);
+        }
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', content);
+    };
+
+    const setCanonical = (href: string) => {
+      let link = document.head.querySelector('link[rel="canonical"]');
+      if (!link) {
+        link = document.createElement('link');
+        link.setAttribute('rel', 'canonical');
+        document.head.appendChild(link);
+      }
+      link.setAttribute('href', href);
+    };
+
     const scriptId = 'product-jsonld-seo';
     document.getElementById(scriptId)?.remove();
 
     if (selectedProduct) {
       const minPrice = selectedProduct.variants[0]?.price ?? 0;
-      document.title = `${selectedProduct.name} | ${settings.shopName}`;
-      descEl?.setAttribute('content', selectedProduct.description.slice(0, 155));
+      const productUrl = `${origin}/product/${encodeURIComponent(selectedProduct.slug)}`;
+      const ogImageUrl = `${origin}/api/og/product/${encodeURIComponent(selectedProduct.slug)}`;
+      const title = `${selectedProduct.name} — ₹${minPrice.toLocaleString('en-IN')} | ${settings.shopName}`;
+      const desc = selectedProduct.description.slice(0, 155);
+      const alt = `${selectedProduct.name} — ${settings.shopName}`;
+
+      document.title = title;
+      setCanonical(productUrl);
+      setMeta('meta[name="description"]', { name: 'description' }, desc);
+      setMeta('meta[property="og:type"]', { property: 'og:type' }, 'product');
+      setMeta('meta[property="og:title"]', { property: 'og:title' }, title);
+      setMeta('meta[property="og:description"]', { property: 'og:description' }, desc);
+      setMeta('meta[property="og:url"]', { property: 'og:url' }, productUrl);
+      setMeta('meta[property="og:image"]', { property: 'og:image' }, ogImageUrl);
+      setMeta('meta[property="og:image:alt"]', { property: 'og:image:alt' }, alt);
+      setMeta('meta[name="twitter:title"]', { name: 'twitter:title' }, title);
+      setMeta('meta[name="twitter:description"]', { name: 'twitter:description' }, desc);
+      setMeta('meta[name="twitter:image"]', { name: 'twitter:image' }, ogImageUrl);
+      setMeta('meta[name="twitter:image:alt"]', { name: 'twitter:image:alt' }, alt);
 
       const schema = {
         '@context': 'https://schema.org',
         '@type': 'Product',
         name: selectedProduct.name,
-        description: selectedProduct.description,
-        image: selectedProduct.images.map((im) =>
-          im.url.startsWith('http') ? im.url : `${window.location.origin}${im.url}`,
-        ),
+        description: desc,
+        image: [ogImageUrl],
         brand: { '@type': 'Brand', name: settings.shopName },
         offers: {
           '@type': 'AggregateOffer',
@@ -236,6 +352,7 @@ export default function App() {
           lowPrice: minPrice,
           highPrice: selectedProduct.variants[selectedProduct.variants.length - 1]?.price ?? minPrice,
           offerCount: selectedProduct.variants.length,
+          url: productUrl,
           availability: selectedProduct.variants.some((v) => v.stockQuantity > 0)
             ? 'https://schema.org/InStock'
             : 'https://schema.org/OutOfStock',
@@ -247,8 +364,20 @@ export default function App() {
       script.text = JSON.stringify(schema);
       document.head.appendChild(script);
     } else {
+      const homeUrl = `${origin}/`;
       document.title = defaultTitle;
-      descEl?.setAttribute('content', defaultDesc.slice(0, 155));
+      setCanonical(homeUrl);
+      setMeta('meta[name="description"]', { name: 'description' }, defaultDesc);
+      setMeta('meta[property="og:type"]', { property: 'og:type' }, 'website');
+      setMeta('meta[property="og:title"]', { property: 'og:title' }, defaultTitle);
+      setMeta('meta[property="og:description"]', { property: 'og:description' }, defaultDesc);
+      setMeta('meta[property="og:url"]', { property: 'og:url' }, homeUrl);
+      setMeta('meta[property="og:image"]', { property: 'og:image' }, defaultOgImage);
+      setMeta('meta[property="og:image:alt"]', { property: 'og:image:alt' }, `${settings.shopName} — Artisanal Arabic Attars`);
+      setMeta('meta[name="twitter:title"]', { name: 'twitter:title' }, defaultTitle);
+      setMeta('meta[name="twitter:description"]', { name: 'twitter:description' }, defaultDesc);
+      setMeta('meta[name="twitter:image"]', { name: 'twitter:image' }, defaultOgImage);
+      setMeta('meta[name="twitter:image:alt"]', { name: 'twitter:image:alt' }, `${settings.shopName} — Artisanal Arabic Attars`);
     }
 
     return () => {
@@ -331,6 +460,33 @@ export default function App() {
   const handleOpenDetail = useCallback((product: ProductDTO) => {
     setInitialDetailSize(undefined);
     setSelectedProduct(product);
+    const nextPath = `/product/${encodeURIComponent(product.slug)}`;
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ productSlug: product.slug }, '', nextPath);
+    }
+  }, []);
+
+  const handleCloseDetail = useCallback(() => {
+    setSelectedProduct(null);
+    setInitialDetailSize(undefined);
+    if (window.location.pathname.startsWith('/product/')) {
+      window.history.pushState({}, '', '/');
+    }
+  }, []);
+
+  const handleOpenPolicy = useCallback((policy: PolicyKey) => {
+    setActivePolicy(policy);
+    const nextPath = `/${policy}`;
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ policy }, '', nextPath);
+    }
+  }, []);
+
+  const handleClosePolicy = useCallback(() => {
+    setActivePolicy(null);
+    if (['/privacy', '/refund', '/shipping', '/terms'].includes(window.location.pathname)) {
+      window.history.pushState({}, '', '/');
+    }
   }, []);
 
   const handleShareProduct = useCallback((product: ProductDTO, variant?: ProductVariantDTO) => {
@@ -504,6 +660,14 @@ export default function App() {
       {/* Strict 3-Zone Top Navigation Bar */}
       <TopBar
         shopName={settings.shopName}
+        navLabels={{
+          collection: settings.headerNavCollection,
+          finder: settings.headerNavFinder,
+          gifts: settings.headerNavGifts,
+          community: settings.headerNavCommunity,
+          admin: settings.headerNavAdmin,
+          bag: settings.headerBagLabel,
+        }}
         cartCount={cartCount}
         cartPulseKey={cartPulseKey}
         activeView={activeView}
@@ -517,9 +681,11 @@ export default function App() {
       <section className="bg-[#0B0E0D] bg-arabesque-lattice text-[#F9F6F0] border-b border-[#D4AF63]/20">
         <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 items-stretch">
           <div className="lg:col-span-6 px-6 sm:px-10 lg:px-12 py-12 sm:py-16 lg:py-20 flex flex-col justify-center">
-            <p className="text-xs tracking-wide text-[#D4AF63] font-medium mb-3">
-              Mumbai · Surat · Kannauj Heritage Craft
-            </p>
+            {settings.heroEyebrow && (
+              <p className="text-xs tracking-wide text-[#D4AF63] font-medium mb-3">
+                {settings.heroEyebrow}
+              </p>
+            )}
             <h1 className="font-display text-[clamp(2.25rem,4vw,3.75rem)] font-semibold leading-[1.08] tracking-tight text-[#F9F6F0] [text-wrap:balance]">
               {settings.heroHeadline}
             </h1>
@@ -533,7 +699,7 @@ export default function App() {
                 onClick={() => handleNavigateSection('collection')}
                 className="px-6 py-3.5 text-sm font-semibold bg-[#D4AF63] text-[#0B0E0D] rounded-xl hover:bg-[#E2BE73] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Explore Collection
+                {settings.heroCtaText?.trim() || 'Explore Collection'}
               </button>
               <button
                 type="button"
@@ -541,22 +707,31 @@ export default function App() {
                 className="inline-flex items-center gap-2 px-5 py-3.5 text-sm font-medium text-[#F9F6F0] border border-[#F9F6F0]/25 rounded-xl hover:border-[#D4AF63] hover:text-[#D4AF63] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Compass className="w-4 h-4" />
-                <span>Fragrance Finder</span>
+                <span>{settings.heroSecondaryCtaText?.trim() || 'Fragrance Finder'}</span>
               </button>
             </div>
 
-            <div className="mt-8 pt-6 border-t border-white/10 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[#F9F6F0]/65">
-              <span>100% Alcohol-Free Oils</span>
-              <span aria-hidden="true">·</span>
-              <span>3ml to 24ml Crystal Flacons</span>
-              <span aria-hidden="true">·</span>
-              <span>One-Minute Guest Checkout</span>
-            </div>
+            {settings.heroHighlights && (
+              <div className="mt-8 pt-6 border-t border-white/10 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[#F9F6F0]/65">
+                {settings.heroHighlights
+                  .split('·')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+                  .map((item, idx, arr) => (
+                    <span key={item} className="inline-flex items-center gap-4">
+                      <span>{item}</span>
+                      {idx < arr.length - 1 && <span aria-hidden="true">·</span>}
+                    </span>
+                  ))}
+              </div>
+            )}
           </div>
 
           <div className="lg:col-span-6 relative min-h-[280px] lg:min-h-[520px] bg-[#092A20]">
             <img
-              src="/src/assets/images/hero_attar_collection_1796980164104.jpg"
+              src="/src/assets/images/hero_attar_collection_1796980164104.webp"
+              srcSet={getResponsiveSrcSet('/src/assets/images/hero_attar_collection_1796980164104.webp')}
+              sizes="(max-width: 1024px) 100vw, 50vw"
               alt="Al-Hafiz Perfume artisanal Arabic attar flacons with saffron and agarwood"
               referrerPolicy="no-referrer"
               fetchPriority="high"
@@ -772,7 +947,9 @@ export default function App() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
             <div className="lg:col-span-6 aspect-[4/3] rounded-2xl overflow-hidden bg-[#F1ECE1] border border-[#141715]/10">
               <img
-                src="/src/assets/images/attar_gift_coffret_1796980165510.jpg"
+                src="/src/assets/images/attar_gift_coffret_1796980165510.webp"
+                srcSet={getResponsiveSrcSet('/src/assets/images/attar_gift_coffret_1796980165510.webp')}
+                sizes="(max-width: 1024px) 100vw, 50vw"
                 alt="Royal Emerald Velvet Attar Discovery Coffret"
                 referrerPolicy="no-referrer"
                 loading="lazy"
@@ -880,17 +1057,19 @@ export default function App() {
               Batch Releases & Fragrance Community
             </h2>
           </div>
-          <a
-            href={`https://wa.me/${settings.whatsappNumber}?text=${encodeURIComponent(
-              'Assalamu Alaikum! Please invite me to the Al-Hafiz Perfume Fragrance Community WhatsApp broadcast.',
-            )}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-xl hover:bg-[#092A20]"
-          >
-            <MessageCircle className="w-4 h-4" />
-            <span>Join WhatsApp Community</span>
-          </a>
+          {settings.whatsappNumber.replace(/\D/g, '') && (
+            <a
+              href={`https://wa.me/${settings.whatsappNumber.replace(/\D/g, '')}?text=${encodeURIComponent(
+                'Assalamu Alaikum! Please invite me to the Al-Hafiz Perfume Fragrance Community WhatsApp broadcast.',
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-xl hover:bg-[#092A20]"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>Join WhatsApp Community</span>
+            </a>
+          )}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -979,11 +1158,42 @@ export default function App() {
               {settings.shopName}
             </div>
             <p className="text-xs text-[#F9F6F0]/70 max-w-sm leading-relaxed">
-              {settings.tagline}. {settings.address}.
+              {settings.footerDescription?.trim() ||
+                [settings.tagline, settings.address].filter(Boolean).join('. ')}
             </p>
-            <div className="text-xs text-[#F9F6F0]/60">
-              Concierge: {settings.supportEmail}
+            <div className="space-y-1 text-xs text-[#F9F6F0]/65">
+              {settings.supportEmail && (
+                <div>
+                  Email:{' '}
+                  <a href={`mailto:${settings.supportEmail}`} className="hover:text-white underline underline-offset-2">
+                    {settings.supportEmail}
+                  </a>
+                </div>
+              )}
+              {settings.phoneDisplay && <div>Phone: {settings.phoneDisplay}</div>}
+              {settings.businessHours && <div>Hours: {settings.businessHours}</div>}
             </div>
+            {(settings.instagramUrl || settings.facebookUrl || settings.youtubeUrl) && (
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
+                {[
+                  { label: 'Instagram', url: settings.instagramUrl },
+                  { label: 'Facebook', url: settings.facebookUrl },
+                  { label: 'YouTube', url: settings.youtubeUrl },
+                ]
+                  .filter((s) => s.url && /^https?:\/\//i.test(s.url))
+                  .map((s) => (
+                    <a
+                      key={s.label}
+                      href={s.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#D4AF63] hover:text-[#F1D596] underline underline-offset-2"
+                    >
+                      {s.label}
+                    </a>
+                  ))}
+              </div>
+            )}
           </div>
 
           <div className="md:col-span-3 space-y-2 text-xs">
@@ -994,7 +1204,7 @@ export default function App() {
                 onClick={() => setShowFinder(true)}
                 className="text-[#F9F6F0]/75 hover:text-white cursor-pointer"
               >
-                Fragrance Finder
+                {settings.headerNavFinder?.trim() || 'Fragrance Finder'}
               </button>
             </div>
             <div>
@@ -1016,43 +1226,56 @@ export default function App() {
               </button>
             </div>
             <div className="pt-2 border-t border-white/10 space-y-1.5">
-              <button
-                type="button"
-                onClick={() => setActivePolicy('shipping')}
+              <a
+                href="/shipping"
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleOpenPolicy('shipping');
+                }}
                 className="block text-[#F9F6F0]/65 hover:text-white cursor-pointer"
               >
                 Shipping & Delivery Policy
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivePolicy('refund')}
+              </a>
+              <a
+                href="/refund"
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleOpenPolicy('refund');
+                }}
                 className="block text-[#F9F6F0]/65 hover:text-white cursor-pointer"
               >
                 Refund & Cancellation Policy
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivePolicy('privacy')}
+              </a>
+              <a
+                href="/privacy"
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleOpenPolicy('privacy');
+                }}
                 className="block text-[#F9F6F0]/65 hover:text-white cursor-pointer"
               >
                 Privacy Policy
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivePolicy('terms')}
+              </a>
+              <a
+                href="/terms"
+                onClick={(e) => {
+                  e.preventDefault();
+                  handleOpenPolicy('terms');
+                }}
                 className="block text-[#F9F6F0]/65 hover:text-white cursor-pointer"
               >
                 Terms of Service
-              </button>
+              </a>
             </div>
           </div>
 
           <form onSubmit={handleNewsletter} className="md:col-span-4 space-y-2.5">
             <div className="text-xs font-semibold text-[#D4AF63]">
-              Private Reserve Batch Alerts
+              {settings.footerNewsletterTitle?.trim() || 'Private Reserve Batch Alerts'}
             </div>
             <p className="text-xs text-[#F9F6F0]/65">
-              Receive seasonal Taif rose harvest & aged oud release notes.
+              {settings.footerNewsletterSubtitle?.trim() ||
+                'Receive seasonal Taif rose harvest & aged oud release notes.'}
             </p>
             <div className="flex gap-2">
               <input
@@ -1077,9 +1300,13 @@ export default function App() {
 
         <div className="max-w-7xl mx-auto pt-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#F9F6F0]/50">
           <span>
-            © {new Date().getFullYear()} {settings.shopName}. All rights reserved.
+            {settings.footerCopyrightText?.trim() ||
+              `© ${new Date().getFullYear()} ${settings.shopName}. All rights reserved.`}
           </span>
-          <span>Pure Alcohol-Free Attars · Razorpay & UPI Online Checkout</span>
+          <span>
+            {settings.footerBottomText?.trim() ||
+              'Pure Alcohol-Free Attars · Razorpay & UPI Online Checkout'}
+          </span>
         </div>
       </footer>
 
@@ -1088,7 +1315,9 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="toast-enter fixed bottom-20 right-5 z-40 bg-[#0B3B2B] text-[#F9F6F0] border border-[#D4AF63]/30 px-4 py-2.5 rounded-xl text-xs font-semibold shadow-xl flex items-center gap-3 no-print"
+          className={`toast-enter fixed z-50 bg-[#0B3B2B] text-[#F9F6F0] border border-[#D4AF63]/30 px-4 py-2.5 rounded-xl text-xs font-semibold shadow-xl flex items-center gap-3 no-print ${
+            showConcierge ? 'top-20 right-4 sm:top-auto sm:bottom-20 sm:right-[410px]' : 'bottom-20 right-5'
+          }`}
         >
           <span>{cartFeedback}</span>
           <button
@@ -1101,19 +1330,56 @@ export default function App() {
         </div>
       )}
 
-      {/* Floating WhatsApp Concierge Button */}
-      <a
-        href={`https://wa.me/${settings.whatsappNumber}?text=${encodeURIComponent(
-          `Assalamu Alaikum ${settings.shopName}, I would like fragrance advice or help with an order.`,
-        )}`}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label="Chat on WhatsApp"
-        className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 h-11 rounded-full bg-[#0B3B2B] text-[#F9F6F0] border border-[#D4AF63]/40 shadow-lg hover:bg-[#092A20] hover:scale-[1.03] transition-all text-xs font-semibold no-print"
-      >
-        <MessageCircle className="w-4 h-4 text-[#D4AF63]" />
-        <span className="hidden sm:inline">WhatsApp Support</span>
-      </a>
+      {/* Floating Concierge & WhatsApp Buttons */}
+      <div className="fixed bottom-5 right-4 sm:right-5 z-40 flex items-center gap-2 no-print">
+        <button
+          type="button"
+          onClick={() => {
+            setHasOpenedConcierge(true);
+            setShowConcierge((prev) => !prev);
+          }}
+          aria-expanded={showConcierge}
+          aria-label="Open Attar Concierge chat"
+          className="inline-flex items-center gap-2 px-3.5 sm:px-4 h-11 rounded-full bg-[#0B0E0D] text-[#F9F6F0] border border-[#D4AF63]/55 shadow-lg hover:bg-[#19211E] hover:scale-[1.03] transition-all text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <Sparkles className="w-4 h-4 text-[#D4AF63]" />
+          <span>Ask Concierge</span>
+        </button>
+        {settings.whatsappNumber.replace(/\D/g, '') && (
+          <a
+            href={`https://wa.me/${settings.whatsappNumber.replace(/\D/g, '')}?text=${encodeURIComponent(
+              `Assalamu Alaikum ${settings.shopName}, I would like fragrance advice or help with an order.`,
+            )}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Chat on WhatsApp"
+            className="inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 h-11 rounded-full bg-[#0B3B2B] text-[#F9F6F0] border border-[#D4AF63]/40 shadow-lg hover:bg-[#092A20] hover:scale-[1.03] transition-all text-xs font-semibold whitespace-nowrap shrink-0"
+          >
+            <MessageCircle className="w-4 h-4 text-[#D4AF63]" />
+            <span className="hidden sm:inline">WhatsApp</span>
+          </a>
+        )}
+      </div>
+
+      {/* Offline Attar Concierge Chat Panel (lazy-loaded on first open, kept mounted to preserve history) */}
+      {hasOpenedConcierge && (
+        <Suspense fallback={null}>
+          <AttarConciergeChat
+            products={products}
+            coupons={coupons}
+            faqs={faqs}
+            settings={settings}
+            isOpen={showConcierge}
+            onClose={() => setShowConcierge(false)}
+            onAddToCart={handleAddToCart}
+            onOpenDetail={(p, size) => {
+              setShowConcierge(false);
+              handleOpenDetail(p);
+              if (size) setInitialDetailSize(size);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Lazy-Loaded Modals & Drawers */}
       <Suspense fallback={<ModalFallback />}>
@@ -1122,15 +1388,12 @@ export default function App() {
             product={selectedProduct}
             allProducts={products}
             whatsappNumber={settings.whatsappNumber}
+            deliverySettings={settings}
             initialSize={initialDetailSize}
-            onClose={() => {
-              setSelectedProduct(null);
-              setInitialDetailSize(undefined);
-            }}
+            onClose={handleCloseDetail}
             onAddToCart={handleAddToCart}
             onSelectRelated={(p) => {
-              setInitialDetailSize(undefined);
-              setSelectedProduct(p);
+              handleOpenDetail(p);
             }}
             onOpenShare={handleShareProduct}
             onReviewSubmitted={fetchStorefront}
@@ -1196,8 +1459,8 @@ export default function App() {
           <PolicyModal
             policy={activePolicy}
             settings={settings}
-            onSelectPolicy={setActivePolicy}
-            onClose={() => setActivePolicy(null)}
+            onSelectPolicy={handleOpenPolicy}
+            onClose={handleClosePolicy}
           />
         )}
       </Suspense>

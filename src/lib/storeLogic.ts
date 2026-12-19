@@ -74,16 +74,54 @@ export interface PincodeEstimate {
   estimatedDateRange: string;
 }
 
-const FAST_PREFIXES = ['11', '38', '39', '40', '41', '50', '56', '60', '70']; // Delhi, Gujarat, Mumbai/Pune, Hyd, Blr, Chennai, Kolkata
+export interface DeliveryEstimateSettings {
+  storeState?: string;
+  sameStateDeliveryDays?: string;
+  otherStateDeliveryDays?: string;
+}
 
-export function estimateDeliveryByPincode(rawPincode: string, now: Date = new Date()): PincodeEstimate | null {
+const PIN_PREFIX_STATES: Record<string, string[]> = {
+  gujarat: ['36', '37', '38', '39'],
+  maharashtra: ['40', '41', '42', '43', '44'],
+  delhi: ['11'],
+  rajasthan: ['30', '31', '32', '33', '34'],
+  karnataka: ['56', '57', '58', '59'],
+  telangana: ['50'],
+  tamilnadu: ['60', '61', '62', '63', '64'],
+  westbengal: ['70', '71', '72', '73', '74'],
+  uttarpradesh: ['20', '21', '22', '23', '24', '25', '26', '27', '28'],
+};
+
+function parseDayRange(rangeStr: string | undefined, fallbackMin: number, fallbackMax: number): [number, number] {
+  if (!rangeStr) return [fallbackMin, fallbackMax];
+  const nums = rangeStr.match(/\d+/g)?.map(Number).filter((n) => n >= 1 && n <= 30) ?? [];
+  if (nums.length >= 2) {
+    return [Math.min(nums[0], nums[1]), Math.max(nums[0], nums[1])];
+  }
+  if (nums.length === 1) return [nums[0], nums[0] + 2];
+  return [fallbackMin, fallbackMax];
+}
+
+export function estimateDeliveryByPincode(
+  rawPincode: string,
+  now: Date = new Date(),
+  settings?: DeliveryEstimateSettings,
+): PincodeEstimate | null {
   const pin = rawPincode.replace(/\D/g, '');
   if (!/^\d{6}$/.test(pin) || pin.startsWith('0')) {
     return null;
   }
-  const isFast = FAST_PREFIXES.some((prefix) => pin.startsWith(prefix));
-  const minDays = isFast ? 2 : 4;
-  const maxDays = isFast ? 4 : 7;
+
+  const prefix2 = pin.slice(0, 2);
+  const storeStateKey = (settings?.storeState || 'Gujarat').toLowerCase().replace(/[^a-z]/g, '');
+  const matchedPrefixes = PIN_PREFIX_STATES[storeStateKey];
+  const isSameState = matchedPrefixes ? matchedPrefixes.includes(prefix2) : false;
+
+  const [sameMin, sameMax] = parseDayRange(settings?.sameStateDeliveryDays, 2, 4);
+  const [otherMin, otherMax] = parseDayRange(settings?.otherStateDeliveryDays, 4, 7);
+
+  const minDays = isSameState ? sameMin : otherMin;
+  const maxDays = isSameState ? sameMax : otherMax;
 
   const formatDate = (offset: number) => {
     const d = new Date(now);
@@ -93,7 +131,9 @@ export function estimateDeliveryByPincode(rawPincode: string, now: Date = new Da
 
   return {
     serviceable: true,
-    region: isFast ? 'Metro / Express Hub' : 'Pan-India Standard Courier',
+    region: isSameState
+      ? `${settings?.storeState || 'Home state'} (local dispatch)`
+      : 'Rest of India (standard courier)',
     estimatedDays: `${minDays}–${maxDays} business days`,
     estimatedDateRange: `${formatDate(minDays)} – ${formatDate(maxDays)}`,
   };

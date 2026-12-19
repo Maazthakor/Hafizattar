@@ -1,0 +1,1 @@
+ALTER TABLE "shop_settings" ADD COLUMN "upi_qr_image_url" text DEFAULT '' NOT NULL;

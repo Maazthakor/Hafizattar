@@ -73,13 +73,13 @@ export function OrderTrackerModal({ onClose }: OrderTrackerModalProps) {
           <form onSubmit={handleLookup} className="space-y-3">
             <div>
               <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
-                Order ID (e.g. AHP-10421)
+                Order ID (e.g. AHP-123ABC)
               </label>
               <input
                 type="text"
                 value={orderCode}
                 onChange={(e) => setOrderCode(e.target.value)}
-                placeholder="AHP-10421"
+                placeholder="AHP-123ABC"
                 required
                 className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] font-mono uppercase"
               />

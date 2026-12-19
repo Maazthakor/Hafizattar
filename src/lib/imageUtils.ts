@@ -69,3 +69,17 @@ export function formatBytes(bytes: number): string {
 export function formatINR(amount: number): string {
   return `₹${amount.toLocaleString('en-IN')}`;
 }
+
+export function getResponsiveSrcSet(url?: string | null): string | undefined {
+  if (!url) return undefined;
+  if (
+    url.startsWith('/src/assets/images/') &&
+    url.endsWith('.webp') &&
+    !url.endsWith('-480w.webp')
+  ) {
+    const base = url.slice(0, -'.webp'.length);
+    return `${base}-480w.webp 480w, ${url} 960w`;
+  }
+  return undefined;
+}
+

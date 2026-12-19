@@ -74,9 +74,9 @@ export function ProductShareModal({
   const primaryImage = product.images[0]?.url ?? '';
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const sizeQuery = selectedVariant
-    ? `&size=${encodeURIComponent(selectedVariant.sizeLabel)}`
+    ? `?size=${encodeURIComponent(selectedVariant.sizeLabel)}`
     : '';
-  const shareUrl = `${origin}/?product=${encodeURIComponent(product.slug)}${sizeQuery}`;
+  const shareUrl = `${origin}/product/${encodeURIComponent(product.slug)}${sizeQuery}`;
 
   const priceDisplay = selectedVariant ? formatINR(selectedVariant.price) : '';
   const sizeDisplay = selectedVariant?.sizeLabel ?? '';

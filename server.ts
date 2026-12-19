@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
@@ -11,6 +12,7 @@ import {
   adminUsers,
   categories,
   communityPosts,
+  conciergeFaqs,
   coupons,
   customers,
   inventoryLogs,
@@ -32,6 +34,19 @@ import {
   translateProductCopy,
 } from './src/lib/gemini.ts';
 import { calculateOrderTotals, evaluateCouponDiscount } from './src/lib/storeLogic.ts';
+import {
+  buildDefaultOgImageUrl,
+  buildProductOgImageUrl,
+  buildSitemapXml,
+  escapeHtmlAttr,
+  getImageDimensions,
+  isSafeHttpUrl,
+  parseDataImageUri,
+  resolveLocalImageFilename,
+  resolveSiteOrigin,
+  serializeJsonLd,
+  type ImageDimensions,
+} from './src/lib/seo.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 
 dotenv.config();
@@ -154,44 +169,51 @@ async function getHydratedProducts(
 
 async function resolveAdminUser(req: AuthRequest) {
   const uid = req.user!.uid;
-  const email = (req.user!.email ?? '').toLowerCase();
-  const displayName = (req.user!.name as string | undefined) || email.split('@')[0] || 'Shopkeeper';
+  const email = (req.user!.email ?? '').trim().toLowerCase();
+  const displayName = (req.user!.name as string | undefined) || email.split('@')[0] || 'Store Owner';
+
+  // Strict single-owner storefront lock: only verified thakormaaz9@gmail.com is allowed.
+  if (email !== OWNER_EMAIL || req.user!.email_verified !== true) {
+    return null;
+  }
 
   const existingByUid = await db.select().from(adminUsers).where(eq(adminUsers.uid, uid));
   if (existingByUid.length > 0) {
+    if (existingByUid[0].email.toLowerCase() !== OWNER_EMAIL || existingByUid[0].role !== 'super_admin') {
+      const [promoted] = await db
+        .update(adminUsers)
+        .set({ email: OWNER_EMAIL, role: 'super_admin', displayName })
+        .where(eq(adminUsers.id, existingByUid[0].id))
+        .returning();
+      return promoted;
+    }
     return existingByUid[0];
   }
 
-  // Check if email was pre-authorized by Super Admin or matches store owner
-  const existingByEmail = await db.select().from(adminUsers).where(eq(adminUsers.email, email));
+  const existingByEmail = await db.select().from(adminUsers).where(eq(adminUsers.email, OWNER_EMAIL));
   if (existingByEmail.length > 0) {
     const [updated] = await db
       .update(adminUsers)
-      .set({ uid, displayName })
+      .set({ uid, displayName, role: 'super_admin' })
       .where(eq(adminUsers.id, existingByEmail[0].id))
       .returning();
     return updated;
   }
 
-  // Only the verified store owner email may auto-bootstrap as Super Admin
-  if (email === OWNER_EMAIL && req.user!.email_verified !== false) {
-    const [created] = await db
-      .insert(adminUsers)
-      .values({
-        uid,
-        email,
-        displayName,
-        role: 'super_admin',
-      })
-      .onConflictDoUpdate({
-        target: adminUsers.uid,
-        set: { email, displayName },
-      })
-      .returning();
-    return created;
-  }
-
-  return null;
+  const [created] = await db
+    .insert(adminUsers)
+    .values({
+      uid,
+      email: OWNER_EMAIL,
+      displayName,
+      role: 'super_admin',
+    })
+    .onConflictDoUpdate({
+      target: adminUsers.uid,
+      set: { email: OWNER_EMAIL, displayName, role: 'super_admin' },
+    })
+    .returning();
+  return created;
 }
 
 const requireAdmin = async (req: AuthRequest, res: Response, next: express.NextFunction) => {
@@ -199,7 +221,7 @@ const requireAdmin = async (req: AuthRequest, res: Response, next: express.NextF
     const admin = await resolveAdminUser(req);
     if (!admin) {
       res.status(403).json({
-        error: 'This Google account is not authorized as a shopkeeper admin. Ask the store owner to add your email in Store Settings.',
+        error: 'Access denied. Admin access is strictly restricted to the verified owner email (thakormaaz9@gmail.com).',
       });
       return;
     }
@@ -211,15 +233,338 @@ const requireAdmin = async (req: AuthRequest, res: Response, next: express.NextF
   }
 };
 
+class OrderValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OrderValidationError';
+  }
+}
+
+const IMAGES_DIR = path.resolve(__dirname, 'src', 'assets', 'images');
+const DEFAULT_OG_IMAGE_FILENAME = 'hero_attar_collection_1796980164104.webp';
+
+interface ResolvedOgImage {
+  kind: 'buffer' | 'redirect';
+  buffer?: Buffer;
+  mimeType: string;
+  dimensions: ImageDimensions | null;
+  redirectUrl?: string;
+}
+
+let cachedDefaultOgImage: { buffer: Buffer; mimeType: string; dimensions: ImageDimensions | null } | null = null;
+
+async function getDefaultOgImage(): Promise<{ buffer: Buffer; mimeType: string; dimensions: ImageDimensions | null } | null> {
+  if (cachedDefaultOgImage) return cachedDefaultOgImage;
+  try {
+    const filePath = path.join(IMAGES_DIR, DEFAULT_OG_IMAGE_FILENAME);
+    const buffer = await fs.readFile(filePath);
+    const mimeType = 'image/webp';
+    const dimensions = getImageDimensions(buffer, mimeType);
+    cachedDefaultOgImage = { buffer, mimeType, dimensions };
+    return cachedDefaultOgImage;
+  } catch (err) {
+    console.error('Failed to read default OG image:', err);
+    return null;
+  }
+}
+
+async function resolveOgImageAsset(rawUrl?: string | null): Promise<ResolvedOgImage | null> {
+  if (rawUrl) {
+    const dataImg = parseDataImageUri(rawUrl);
+    if (dataImg) {
+      return {
+        kind: 'buffer',
+        buffer: dataImg.buffer,
+        mimeType: dataImg.mimeType,
+        dimensions: getImageDimensions(dataImg.buffer, dataImg.mimeType),
+      };
+    }
+
+    const localImg = resolveLocalImageFilename(rawUrl);
+    if (localImg) {
+      const resolvedPath = path.resolve(IMAGES_DIR, localImg.filename);
+      if (resolvedPath.startsWith(IMAGES_DIR + path.sep)) {
+        try {
+          const buffer = await fs.readFile(resolvedPath);
+          return {
+            kind: 'buffer',
+            buffer,
+            mimeType: localImg.mimeType,
+            dimensions: getImageDimensions(buffer, localImg.mimeType),
+          };
+        } catch {
+          // Fall through to default OG image
+        }
+      }
+    }
+
+    if (isSafeHttpUrl(rawUrl)) {
+      return {
+        kind: 'redirect',
+        mimeType: 'image/webp',
+        dimensions: null,
+        redirectUrl: rawUrl,
+      };
+    }
+  }
+
+  const fallback = await getDefaultOgImage();
+  if (!fallback) return null;
+  return {
+    kind: 'buffer',
+    buffer: fallback.buffer,
+    mimeType: fallback.mimeType,
+    dimensions: fallback.dimensions,
+  };
+}
+
+function buildMetaHeadTags(params: {
+  title: string;
+  desc: string;
+  siteName: string;
+  url: string;
+  ogType: 'website' | 'product';
+  ogImage: string;
+  ogImageAlt: string;
+  ogImageMime?: string | null;
+  ogImageDims?: ImageDimensions | null;
+  productPrice?: number;
+  productInStock?: boolean;
+  jsonLd?: unknown;
+}): string {
+  const isHttps = params.ogImage.startsWith('https://');
+  const lines = [
+    `<title>${escapeHtmlAttr(params.title)}</title>`,
+    `<meta name="description" content="${escapeHtmlAttr(params.desc)}" />`,
+    params.url ? `<link rel="canonical" href="${escapeHtmlAttr(params.url)}" />` : '',
+    `<meta property="og:site_name" content="${escapeHtmlAttr(params.siteName)}" />`,
+    `<meta property="og:title" content="${escapeHtmlAttr(params.title)}" />`,
+    `<meta property="og:description" content="${escapeHtmlAttr(params.desc)}" />`,
+    `<meta property="og:type" content="${escapeHtmlAttr(params.ogType)}" />`,
+    params.url ? `<meta property="og:url" content="${escapeHtmlAttr(params.url)}" />` : '',
+    params.ogImage ? `<meta property="og:image" content="${escapeHtmlAttr(params.ogImage)}" />` : '',
+    params.ogImage && isHttps ? `<meta property="og:image:secure_url" content="${escapeHtmlAttr(params.ogImage)}" />` : '',
+    params.ogImage && params.ogImageMime ? `<meta property="og:image:type" content="${escapeHtmlAttr(params.ogImageMime)}" />` : '',
+    params.ogImage && params.ogImageDims ? `<meta property="og:image:width" content="${params.ogImageDims.width}" />` : '',
+    params.ogImage && params.ogImageDims ? `<meta property="og:image:height" content="${params.ogImageDims.height}" />` : '',
+    params.ogImage ? `<meta property="og:image:alt" content="${escapeHtmlAttr(params.ogImageAlt)}" />` : '',
+    params.ogType === 'product' && typeof params.productPrice === 'number'
+      ? `<meta property="product:price:amount" content="${params.productPrice}" />`
+      : '',
+    params.ogType === 'product' && typeof params.productPrice === 'number'
+      ? `<meta property="product:price:currency" content="INR" />`
+      : '',
+    params.ogType === 'product' && typeof params.productInStock === 'boolean'
+      ? `<meta property="product:availability" content="${params.productInStock ? 'instock' : 'oos'}" />`
+      : '',
+    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:title" content="${escapeHtmlAttr(params.title)}" />`,
+    `<meta name="twitter:description" content="${escapeHtmlAttr(params.desc)}" />`,
+    params.ogImage ? `<meta name="twitter:image" content="${escapeHtmlAttr(params.ogImage)}" />` : '',
+    params.ogImage ? `<meta name="twitter:image:alt" content="${escapeHtmlAttr(params.ogImageAlt)}" />` : '',
+    params.jsonLd ? `<script type="application/ld+json">${serializeJsonLd(params.jsonLd)}</script>` : '',
+  ];
+  return lines.filter(Boolean).join('\n    ');
+}
+
+function replaceSeoHeadTags(templateHtml: string, injectedTags: string): string {
+  return templateHtml
+    .replace(/<title>[\s\S]*?<\/title>/i, '')
+    .replace(/<meta[^>]+name="description"[^>]*>/gi, '')
+    .replace(/<link[^>]+rel="canonical"[^>]*>/gi, '')
+    .replace(/<meta[^>]+property="og:(?:site_name|title|description|image(?::(?:secure_url|type|width|height|alt))?|url|type)"[^>]*>/gi, '')
+    .replace(/<meta[^>]+property="product:(?:price:(?:amount|currency)|availability)"[^>]*>/gi, '')
+    .replace(/<meta[^>]+name="twitter:(?:card|title|description|image(?::alt)?)"[^>]*>/gi, '')
+    .replace('</head>', `    ${injectedTags}\n  </head>`);
+}
+
+async function injectSeoMeta(
+  templateHtml: string,
+  reqPath: string,
+  originUrl: string,
+): Promise<string> {
+  const base = resolveSiteOrigin(originUrl, process.env.APP_URL);
+  const cleanPath = reqPath.split('?')[0];
+  const defaultOgUrl = base ? buildDefaultOgImageUrl(base) : '/api/og/default';
+  const defaultImg = await getDefaultOgImage();
+
+  if (cleanPath === '/' || cleanPath === '') {
+    try {
+      await ensureSeeded();
+      const [settingsRow] = await db
+        .select({ shopName: shopSettings.shopName, heroSubheadline: shopSettings.heroSubheadline, tagline: shopSettings.tagline })
+        .from(shopSettings)
+        .limit(1);
+      const shopName = settingsRow?.shopName || 'Al-Hafiz Perfume';
+      const title = `${shopName} — Artisanal Arabic Attars & Pure Perfume Oils`;
+      const desc = (settingsRow?.heroSubheadline || settingsRow?.tagline || 'Discover pure aged oud, white musk, Taif rose, and luxury Arabic attar oils crafted for lasting elegance.').slice(0, 155);
+      const tags = buildMetaHeadTags({
+        title,
+        desc,
+        siteName: shopName,
+        url: base ? `${base}/` : '',
+        ogType: 'website',
+        ogImage: defaultOgUrl,
+        ogImageAlt: `${shopName} — Artisanal Arabic Attars`,
+        ogImageMime: defaultImg?.mimeType ?? 'image/webp',
+        ogImageDims: defaultImg?.dimensions ?? null,
+      });
+      return replaceSeoHeadTags(templateHtml, tags);
+    } catch {
+      return templateHtml;
+    }
+  }
+
+  const policyMeta: Record<string, { title: string; desc: string }> = {
+    '/privacy': {
+      title: 'Privacy Policy — Al-Hafiz Perfume',
+      desc: 'How Al-Hafiz Perfume handles customer contact and delivery details.',
+    },
+    '/refund': {
+      title: 'Refund & Cancellation Policy — Al-Hafiz Perfume',
+      desc: 'Return, replacement, and refund policy for Al-Hafiz Perfume attar orders.',
+    },
+    '/shipping': {
+      title: 'Shipping Policy — Al-Hafiz Perfume',
+      desc: 'Dispatch timelines, delivery estimates, and tracking details across India.',
+    },
+    '/terms': {
+      title: 'Terms & Conditions — Al-Hafiz Perfume',
+      desc: 'Terms of service governing orders placed with Al-Hafiz Perfume.',
+    },
+  };
+
+  if (policyMeta[cleanPath]) {
+    const meta = policyMeta[cleanPath];
+    const url = base ? `${base}${cleanPath}` : '';
+    const tags = buildMetaHeadTags({
+      title: meta.title,
+      desc: meta.desc,
+      siteName: 'Al-Hafiz Perfume',
+      url,
+      ogType: 'website',
+      ogImage: defaultOgUrl,
+      ogImageAlt: meta.title,
+      ogImageMime: defaultImg?.mimeType ?? 'image/webp',
+      ogImageDims: defaultImg?.dimensions ?? null,
+    });
+    return replaceSeoHeadTags(templateHtml, tags);
+  }
+
+  const productMatch = cleanPath.match(/^\/product\/([^/]+)\/?$/);
+  if (!productMatch) return templateHtml;
+
+  let slug = productMatch[1];
+  try {
+    slug = decodeURIComponent(productMatch[1]);
+  } catch {
+    return templateHtml;
+  }
+
+  try {
+    await ensureSeeded();
+    const [prod] = await db
+      .select()
+      .from(products)
+      .where(and(eq(products.slug, slug), eq(products.isActive, true)))
+      .limit(1);
+    if (!prod) return templateHtml;
+
+    const [imgs, vars, settingsRows] = await Promise.all([
+      db.select().from(productImages).where(eq(productImages.productId, prod.id)).orderBy(asc(productImages.sortOrder)),
+      db.select().from(productVariants).where(eq(productVariants.productId, prod.id)).orderBy(asc(productVariants.price)),
+      db.select({ shopName: shopSettings.shopName }).from(shopSettings).limit(1),
+    ]);
+
+    const shopName = settingsRows[0]?.shopName || 'Al-Hafiz Perfume';
+    const minPrice = vars.length > 0 ? Math.min(...vars.map((v) => v.price)) : 0;
+    const maxPrice = vars.length > 0 ? Math.max(...vars.map((v) => v.price)) : minPrice;
+    const inStock = vars.some((v) => v.stockQuantity > 0);
+    const title = `${prod.name} — ₹${minPrice.toLocaleString('en-IN')} | ${shopName}`;
+    const desc = (prod.description || `${prod.fragranceFamily} attar oil by ${shopName}.`).slice(0, 155);
+    const productUrl = base ? `${base}/product/${encodeURIComponent(prod.slug)}` : `/product/${encodeURIComponent(prod.slug)}`;
+    const ogImage = base ? buildProductOgImageUrl(base, prod.slug) : `/api/og/product/${encodeURIComponent(prod.slug)}`;
+
+    const primaryImgAsset = await resolveOgImageAsset(imgs[0]?.url);
+    const ogImageMime = primaryImgAsset?.kind === 'buffer' ? primaryImgAsset.mimeType : null;
+    const ogImageDims = primaryImgAsset?.kind === 'buffer' ? primaryImgAsset.dimensions : null;
+
+    const jsonLd = {
+      '@context': 'https://schema.org',
+      '@type': 'Product',
+      name: prod.name,
+      description: desc,
+      brand: { '@type': 'Brand', name: shopName },
+      image: [ogImage],
+      ...(vars.length > 1
+        ? {
+            offers: {
+              '@type': 'AggregateOffer',
+              priceCurrency: 'INR',
+              lowPrice: minPrice,
+              highPrice: maxPrice,
+              offerCount: vars.length,
+              url: productUrl,
+              availability: inStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+            },
+          }
+        : {
+            offers: {
+              '@type': 'Offer',
+              priceCurrency: 'INR',
+              price: minPrice,
+              url: productUrl,
+              availability: inStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+            },
+          }),
+    };
+
+    const tags = buildMetaHeadTags({
+      title,
+      desc,
+      siteName: shopName,
+      url: productUrl,
+      ogType: 'product',
+      ogImage,
+      ogImageAlt: `${prod.name} — ${shopName}`,
+      ogImageMime,
+      ogImageDims,
+      productPrice: minPrice,
+      productInStock: inStock,
+      jsonLd,
+    });
+    return replaceSeoHeadTags(templateHtml, tags);
+  } catch (err) {
+    console.error('SEO meta injection error:', err);
+    return templateHtml;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Defensive security headers (iframe-compatible)
+  // Defensive security headers (iframe-compatible for AI Studio preview)
+  const isProduction = process.env.NODE_ENV === 'production';
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    if (isProduction) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    const csp = [
+      "default-src 'self'",
+      "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://apis.google.com https://www.gstatic.com",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      "img-src 'self' data: blob: https:",
+      "connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.firebaseapp.com https://*.firebaseio.com wss:",
+      "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://*.firebaseapp.com https://accounts.google.com",
+      "object-src 'none'",
+      "base-uri 'self'",
+    ].join('; ');
+    res.setHeader('Content-Security-Policy', csp);
     next();
   });
 
@@ -278,10 +623,10 @@ async function startServer() {
     }
   }
 
-  // Periodically cancel abandoned unpaid Razorpay checkouts (> 35 min old) and restore reserved stock
+  // Periodically cancel abandoned unpaid Razorpay checkouts (> 30 min old) and restore reserved stock
   const releaseAbandonedOrders = async () => {
     try {
-      const cutoff = new Date(Date.now() - 35 * 60_000);
+      const cutoff = new Date(Date.now() - 30 * 60_000);
       const stale = await db
         .select({ id: orders.id })
         .from(orders)
@@ -463,39 +808,145 @@ async function startServer() {
 
   app.use(express.json({ limit: '15mb' }));
 
-  // SEO: Sitemap & Robots.txt
-  app.get('/robots.txt', (_req, res) => {
-    const appUrl = process.env.APP_URL || '';
-    res.type('text/plain').send(
-      `User-agent: *\nAllow: /\nDisallow: /api/admin/\n${appUrl ? `Sitemap: ${appUrl}/sitemap.xml\n` : ''}`,
-    );
+  // Dedicated Open Graph image endpoints (works in dev & prod, including base64 uploads)
+  app.get('/api/og/default', async (_req, res) => {
+    const asset = await getDefaultOgImage();
+    if (!asset) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', asset.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    res.send(asset.buffer);
   });
 
-  app.get('/sitemap.xml', async (_req, res) => {
+  app.get('/api/og/product/:slug', async (req, res) => {
     try {
       await ensureSeeded();
-      const escapeXml = (s: string) =>
-        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-      const base = escapeXml((process.env.APP_URL || 'https://alhafizperfume.in').replace(/\/$/, ''));
-      const prods = await db.select({ slug: products.slug, updatedAt: products.updatedAt }).from(products).where(eq(products.isActive, true));
-      const urls = [
-        `<url><loc>${base}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>`,
-        ...prods.map(
-          (p) =>
-            `<url><loc>${base}/?product=${encodeURIComponent(p.slug)}</loc><lastmod>${p.updatedAt.toISOString().split('T')[0]}</lastmod><priority>0.8</priority></url>`,
-        ),
-      ].join('');
-      res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`);
-    } catch {
-      res.status(500).send('');
+      const rawSlug = String(req.params.slug || '').trim();
+      if (!rawSlug || rawSlug.length > 200) {
+        res.status(404).end();
+        return;
+      }
+      const [prod] = await db
+        .select({ id: products.id })
+        .from(products)
+        .where(and(eq(products.slug, rawSlug), eq(products.isActive, true)))
+        .limit(1);
+      if (!prod) {
+        res.status(404).end();
+        return;
+      }
+
+      const [primaryImg] = await db
+        .select({ url: productImages.url })
+        .from(productImages)
+        .where(eq(productImages.productId, prod.id))
+        .orderBy(asc(productImages.sortOrder))
+        .limit(1);
+
+      const asset = await resolveOgImageAsset(primaryImg?.url);
+      if (!asset) {
+        res.status(404).end();
+        return;
+      }
+      if (asset.kind === 'redirect' && asset.redirectUrl) {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.redirect(302, asset.redirectUrl);
+        return;
+      }
+      if (!asset.buffer) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Content-Type', asset.mimeType);
+      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      res.send(asset.buffer);
+    } catch (err) {
+      console.error('OG product image error:', err);
+      res.status(500).end();
     }
   });
 
-  // Short-lived in-memory storefront cache (30s TTL, cleared on writes)
+  // Short-lived in-memory caches (cleared immediately on admin writes)
   let storefrontCache: { payload: Record<string, unknown>; expiresAt: number } | null = null;
+  let sitemapCache: { xml: string; base: string; expiresAt: number } | null = null;
   const invalidateStorefrontCache = () => {
     storefrontCache = null;
+    sitemapCache = null;
   };
+
+  // SEO: Dynamic Robots.txt & XML Image Sitemap
+  app.get('/robots.txt', (req, res) => {
+    const reqOrigin = `${req.protocol}://${req.get('host')}`;
+    const base = resolveSiteOrigin(reqOrigin, process.env.APP_URL);
+    res.type('text/plain').send(
+      `User-agent: *\nAllow: /\nAllow: /api/og/\nDisallow: /api/admin/\n${base ? `Sitemap: ${base}/sitemap.xml\n` : ''}`,
+    );
+  });
+
+  app.get('/sitemap.xml', async (req, res) => {
+    try {
+      const reqOrigin = `${req.protocol}://${req.get('host')}`;
+      const base = resolveSiteOrigin(reqOrigin, process.env.APP_URL) || 'https://alhafizperfume.in';
+      const now = Date.now();
+      if (sitemapCache && sitemapCache.base === base && sitemapCache.expiresAt > now) {
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.type('application/xml').send(sitemapCache.xml);
+        return;
+      }
+
+      await ensureSeeded();
+      const [activeProds, settingsRows] = await Promise.all([
+        db
+          .select({
+            id: products.id,
+            slug: products.slug,
+            name: products.name,
+            updatedAt: products.updatedAt,
+          })
+          .from(products)
+          .where(eq(products.isActive, true))
+          .orderBy(desc(products.updatedAt)),
+        db.select({ shopName: shopSettings.shopName }).from(shopSettings).limit(1),
+      ]);
+
+      const prodIds = activeProds.map((p) => p.id);
+      const imageRows =
+        prodIds.length > 0
+          ? await db
+              .select({ productId: productImages.productId, url: productImages.url })
+              .from(productImages)
+              .where(inArray(productImages.productId, prodIds))
+              .orderBy(asc(productImages.sortOrder))
+          : [];
+
+      const imgsByProduct = new Map<number, string[]>();
+      for (const row of imageRows) {
+        const list = imgsByProduct.get(row.productId) ?? [];
+        list.push(row.url);
+        imgsByProduct.set(row.productId, list);
+      }
+
+      const xml = buildSitemapXml({
+        base,
+        shopName: settingsRows[0]?.shopName || 'Al-Hafiz Perfume',
+        products: activeProds.map((p) => ({
+          slug: p.slug,
+          name: p.name,
+          updatedAt: p.updatedAt,
+          imageUrls: imgsByProduct.get(p.id) ?? [],
+        })),
+      });
+
+      sitemapCache = { xml, base, expiresAt: now + 5 * 60_000 };
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.type('application/xml').send(xml);
+    } catch (err) {
+      console.error('Sitemap generation error:', err);
+      res.status(500).send('');
+    }
+  });
   app.use('/api/admin', (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.on('finish', () => {
@@ -516,7 +967,7 @@ async function startServer() {
       }
 
       await ensureSeeded();
-      const [settingsRows, allCats, activeCoupons, posts] = await Promise.all([
+      const [settingsRows, allCats, activeCoupons, posts, activeFaqs] = await Promise.all([
         db.select().from(shopSettings).limit(1),
         db.select().from(categories).orderBy(asc(categories.displayOrder), asc(categories.id)),
         db.select().from(coupons).where(eq(coupons.isActive, true)).orderBy(asc(coupons.id)),
@@ -525,6 +976,11 @@ async function startServer() {
           .from(communityPosts)
           .where(eq(communityPosts.isApproved, true))
           .orderBy(desc(communityPosts.createdAt)),
+        db
+          .select()
+          .from(conciergeFaqs)
+          .where(eq(conciergeFaqs.isActive, true))
+          .orderBy(asc(conciergeFaqs.sortOrder), asc(conciergeFaqs.id)),
       ]);
       const hydratedProducts = await getHydratedProducts(false, allCats);
 
@@ -533,6 +989,15 @@ async function startServer() {
         categories: allCats,
         products: hydratedProducts,
         coupons: activeCoupons,
+        faqs: activeFaqs.map((f) => ({
+          id: f.id,
+          keywords: f.keywords,
+          answerEn: f.answerEn,
+          answerHi: f.answerHi,
+          answerGu: f.answerGu,
+          sortOrder: f.sortOrder,
+          isActive: f.isActive,
+        })),
         communityPosts: posts.map((p) => ({ ...p, createdAt: p.createdAt.toISOString() })),
         razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
       };
@@ -714,8 +1179,12 @@ async function startServer() {
         res.status(400).json({ error: 'Razorpay online checkout is currently disabled. Please select UPI Direct.' });
         return;
       }
-      if (paymentMethod === 'UPI' && !String(settingsRow?.upiId ?? '').trim()) {
-        res.status(400).json({ error: 'UPI Direct is temporarily unavailable because the store UPI ID has not been configured yet. Please use Razorpay Online.' });
+      if (
+        paymentMethod === 'UPI' &&
+        !String(settingsRow?.upiId ?? '').trim() &&
+        !String(settingsRow?.upiQrImageUrl ?? '').trim()
+      ) {
+        res.status(400).json({ error: 'UPI Direct is temporarily unavailable because the store UPI ID / QR code has not been configured yet. Please use Razorpay Online.' });
         return;
       }
 
@@ -737,11 +1206,11 @@ async function startServer() {
             .from(productVariants)
             .where(eq(productVariants.id, variantId));
           if (!variant) {
-            throw new Error('One of the selected sizes is no longer available.');
+            throw new OrderValidationError('One of the selected sizes is no longer available.');
           }
           const [prod] = await tx.select().from(products).where(eq(products.id, variant.productId));
           if (!prod || !prod.isActive) {
-            throw new Error('A product in your bag is currently unavailable.');
+            throw new OrderValidationError('A product in your bag is currently unavailable.');
           }
 
           // Atomic conditional decrement prevents concurrent overselling
@@ -752,7 +1221,7 @@ async function startServer() {
             .returning({ id: productVariants.id });
 
           if (!decremented) {
-            throw new Error(`Insufficient stock for ${prod.name} (${variant.sizeLabel}). Only ${variant.stockQuantity} left.`);
+            throw new OrderValidationError(`Insufficient stock for ${prod.name} (${variant.sizeLabel}). Only ${variant.stockQuantity} left.`);
           }
 
           const lineTotal = variant.price * quantity;
@@ -923,9 +1392,12 @@ async function startServer() {
       const paymentToken = signPaymentToken(createdOrder.orderCode, createdOrder.totalAmount);
       res.status(201).json({ order: createdOrder, paymentToken });
     } catch (error) {
+      if (error instanceof OrderValidationError) {
+        res.status(400).json({ error: error.message });
+        return;
+      }
       console.error('Order placement failed:', error);
-      const msg = error instanceof Error ? error.message : 'Unable to place order.';
-      res.status(400).json({ error: msg });
+      res.status(500).json({ error: 'Unable to place your order right now. Please try again.' });
     }
   });
 
@@ -1328,6 +1800,7 @@ async function startServer() {
         allAdmins,
         allPayments,
         allAbandonedCarts,
+        allFaqs,
       ] = await Promise.all([
         db.select().from(shopSettings).limit(1),
         db.select().from(categories).orderBy(asc(categories.displayOrder), asc(categories.id)),
@@ -1341,6 +1814,7 @@ async function startServer() {
         db.select().from(adminUsers).orderBy(asc(adminUsers.id)),
         db.select().from(payments).orderBy(desc(payments.createdAt)),
         db.select().from(abandonedCarts).orderBy(desc(abandonedCarts.updatedAt)).limit(100),
+        db.select().from(conciergeFaqs).orderBy(asc(conciergeFaqs.sortOrder), asc(conciergeFaqs.id)),
       ]);
       const settingsRow = settingsRows[0];
 
@@ -1369,6 +1843,15 @@ async function startServer() {
           ...c,
           createdAt: c.createdAt.toISOString(),
           updatedAt: c.updatedAt.toISOString(),
+        })),
+        faqs: allFaqs.map((f) => ({
+          id: f.id,
+          keywords: f.keywords,
+          answerEn: f.answerEn,
+          answerHi: f.answerHi,
+          answerGu: f.answerGu,
+          sortOrder: f.sortOrder,
+          isActive: f.isActive,
         })),
       });
     } catch (error) {
@@ -1523,7 +2006,7 @@ async function startServer() {
           .slice(0, 6);
 
         if (cleanImages.length === 0) {
-          cleanImages.push('/src/assets/images/attar_royal_oud_1796980164801.jpg');
+          cleanImages.push('/src/assets/images/attar_royal_oud_1796980164801.webp');
         }
 
         await tx.insert(productImages).values(
@@ -1736,7 +2219,7 @@ async function startServer() {
 
         await db.insert(productImages).values({
           productId: prod.id,
-          url: '/src/assets/images/attar_royal_oud_1796980164801.jpg',
+          url: '/src/assets/images/attar_royal_oud_1796980164801.webp',
           altText: name,
           sortOrder: 0,
         });
@@ -2056,7 +2539,106 @@ async function startServer() {
     }
   });
 
-  // Shop Settings Update
+  // Offline Concierge FAQ CRUD
+  app.post('/api/admin/faqs', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const keywords = String(req.body?.keywords ?? '').trim().slice(0, 300);
+      const answerEn = String(req.body?.answerEn ?? '').trim().slice(0, 800);
+      const answerHi = String(req.body?.answerHi ?? '').trim().slice(0, 800);
+      const answerGu = String(req.body?.answerGu ?? '').trim().slice(0, 800);
+      const sortOrder = Math.max(0, Math.round(Number(req.body?.sortOrder) || 0));
+      const isActive = req.body?.isActive !== false;
+
+      if (!keywords || !answerEn) {
+        res.status(400).json({ error: 'Keywords and English answer are required.' });
+        return;
+      }
+
+      const [created] = await db
+        .insert(conciergeFaqs)
+        .values({ keywords, answerEn, answerHi, answerGu, sortOrder, isActive })
+        .returning();
+
+      res.status(201).json({
+        faq: {
+          id: created.id,
+          keywords: created.keywords,
+          answerEn: created.answerEn,
+          answerHi: created.answerHi,
+          answerGu: created.answerGu,
+          sortOrder: created.sortOrder,
+          isActive: created.isActive,
+        },
+      });
+    } catch (error) {
+      console.error('Create FAQ error:', error);
+      res.status(500).json({ error: 'Unable to save FAQ.' });
+    }
+  });
+
+  app.put('/api/admin/faqs/:id', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid FAQ ID.' });
+        return;
+      }
+      const keywords = String(req.body?.keywords ?? '').trim().slice(0, 300);
+      const answerEn = String(req.body?.answerEn ?? '').trim().slice(0, 800);
+      const answerHi = String(req.body?.answerHi ?? '').trim().slice(0, 800);
+      const answerGu = String(req.body?.answerGu ?? '').trim().slice(0, 800);
+      const sortOrder = Math.max(0, Math.round(Number(req.body?.sortOrder) || 0));
+      const isActive = req.body?.isActive !== false;
+
+      if (!keywords || !answerEn) {
+        res.status(400).json({ error: 'Keywords and English answer are required.' });
+        return;
+      }
+
+      const [updated] = await db
+        .update(conciergeFaqs)
+        .set({ keywords, answerEn, answerHi, answerGu, sortOrder, isActive, updatedAt: new Date() })
+        .where(eq(conciergeFaqs.id, id))
+        .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'FAQ not found.' });
+        return;
+      }
+
+      res.json({
+        faq: {
+          id: updated.id,
+          keywords: updated.keywords,
+          answerEn: updated.answerEn,
+          answerHi: updated.answerHi,
+          answerGu: updated.answerGu,
+          sortOrder: updated.sortOrder,
+          isActive: updated.isActive,
+        },
+      });
+    } catch (error) {
+      console.error('Update FAQ error:', error);
+      res.status(500).json({ error: 'Unable to update FAQ.' });
+    }
+  });
+
+  app.delete('/api/admin/faqs/:id', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid FAQ ID.' });
+        return;
+      }
+      await db.delete(conciergeFaqs).where(eq(conciergeFaqs.id, id));
+      res.json({ deleted: true });
+    } catch (error) {
+      console.error('Delete FAQ error:', error);
+      res.status(500).json({ error: 'Unable to delete FAQ.' });
+    }
+  });
+
+  // Shop Settings Update (Brand, Header, Hero, Footer, Social, Delivery & Payments)
   app.put('/api/admin/settings', requireAuth, requireAdmin, async (req, res) => {
     try {
       const body = req.body ?? {};
@@ -2066,20 +2648,63 @@ async function startServer() {
         return;
       }
 
+      const cleanText = (val: unknown, fallback: string, maxLen: number) =>
+        val === undefined ? fallback : String(val ?? '').trim().slice(0, maxLen);
+
+      const cleanSocialUrl = (val: unknown, fallback: string) => {
+        if (val === undefined) return fallback;
+        const s = String(val ?? '').trim().slice(0, 300);
+        if (!s) return '';
+        return isSafeHttpUrl(s) ? s : fallback;
+      };
+
+      const cleanQrImage = (val: unknown, fallback: string) => {
+        if (val === undefined) return fallback;
+        const s = String(val ?? '').trim();
+        if (!s) return '';
+        if (parseDataImageUri(s, 3 * 1024 * 1024)) return s;
+        if (s.length <= 500 && isSafeHttpUrl(s)) return s;
+        return fallback;
+      };
+
       const [updated] = await db
         .update(shopSettings)
         .set({
-          shopName: String(body.shopName ?? existing.shopName),
-          tagline: String(body.tagline ?? existing.tagline),
-          whatsappNumber: String(body.whatsappNumber ?? existing.whatsappNumber).replace(/\D/g, ''),
-          supportEmail: String(body.supportEmail ?? existing.supportEmail),
-          address: String(body.address ?? existing.address),
-          freeDeliveryThreshold: Math.max(0, Number(body.freeDeliveryThreshold ?? existing.freeDeliveryThreshold)),
-          standardDeliveryCharge: Math.max(0, Number(body.standardDeliveryCharge ?? existing.standardDeliveryCharge)),
-          heroHeadline: String(body.heroHeadline ?? existing.heroHeadline),
-          heroSubheadline: String(body.heroSubheadline ?? existing.heroSubheadline),
-          promoBannerText: String(body.promoBannerText ?? existing.promoBannerText),
-          upiId: String(body.upiId ?? existing.upiId),
+          shopName: cleanText(body.shopName, existing.shopName, 80) || existing.shopName,
+          tagline: cleanText(body.tagline, existing.tagline, 180),
+          whatsappNumber: String(body.whatsappNumber ?? existing.whatsappNumber).replace(/\D/g, '').slice(0, 15),
+          phoneDisplay: cleanText(body.phoneDisplay, existing.phoneDisplay, 40),
+          supportEmail: cleanText(body.supportEmail, existing.supportEmail, 120),
+          address: cleanText(body.address, existing.address, 300),
+          businessHours: cleanText(body.businessHours, existing.businessHours, 120),
+          storeState: cleanText(body.storeState, existing.storeState, 60) || 'Gujarat',
+          sameStateDeliveryDays: cleanText(body.sameStateDeliveryDays, existing.sameStateDeliveryDays, 20) || '2–4',
+          otherStateDeliveryDays: cleanText(body.otherStateDeliveryDays, existing.otherStateDeliveryDays, 20) || '4–7',
+          freeDeliveryThreshold: Math.max(0, Number(body.freeDeliveryThreshold ?? existing.freeDeliveryThreshold) || 0),
+          standardDeliveryCharge: Math.max(0, Number(body.standardDeliveryCharge ?? existing.standardDeliveryCharge) || 0),
+          headerNavCollection: cleanText(body.headerNavCollection, existing.headerNavCollection, 30) || 'Collection',
+          headerNavFinder: cleanText(body.headerNavFinder, existing.headerNavFinder, 30) || 'Fragrance Finder',
+          headerNavGifts: cleanText(body.headerNavGifts, existing.headerNavGifts, 30) || 'Gift Sets',
+          headerNavCommunity: cleanText(body.headerNavCommunity, existing.headerNavCommunity, 30) || 'Community',
+          headerNavAdmin: cleanText(body.headerNavAdmin, existing.headerNavAdmin, 30) || 'Shopkeeper',
+          headerBagLabel: cleanText(body.headerBagLabel, existing.headerBagLabel, 20) || 'Bag',
+          heroEyebrow: cleanText(body.heroEyebrow, existing.heroEyebrow, 120),
+          heroHeadline: cleanText(body.heroHeadline, existing.heroHeadline, 180) || existing.heroHeadline,
+          heroSubheadline: cleanText(body.heroSubheadline, existing.heroSubheadline, 400),
+          heroCtaText: cleanText(body.heroCtaText, existing.heroCtaText, 40) || 'Explore Collection',
+          heroSecondaryCtaText: cleanText(body.heroSecondaryCtaText, existing.heroSecondaryCtaText, 40) || 'Fragrance Finder',
+          heroHighlights: cleanText(body.heroHighlights, existing.heroHighlights, 240),
+          promoBannerText: cleanText(body.promoBannerText, existing.promoBannerText, 200),
+          footerDescription: cleanText(body.footerDescription, existing.footerDescription, 400),
+          footerNewsletterTitle: cleanText(body.footerNewsletterTitle, existing.footerNewsletterTitle, 80) || 'Private Reserve Batch Alerts',
+          footerNewsletterSubtitle: cleanText(body.footerNewsletterSubtitle, existing.footerNewsletterSubtitle, 200),
+          footerBottomText: cleanText(body.footerBottomText, existing.footerBottomText, 160),
+          footerCopyrightText: cleanText(body.footerCopyrightText, existing.footerCopyrightText, 160),
+          instagramUrl: cleanSocialUrl(body.instagramUrl, existing.instagramUrl),
+          facebookUrl: cleanSocialUrl(body.facebookUrl, existing.facebookUrl),
+          youtubeUrl: cleanSocialUrl(body.youtubeUrl, existing.youtubeUrl),
+          upiId: cleanText(body.upiId, existing.upiId, 120),
+          upiQrImageUrl: cleanQrImage(body.upiQrImageUrl, existing.upiQrImageUrl),
           razorpayEnabled: typeof body.razorpayEnabled === 'boolean' ? body.razorpayEnabled : existing.razorpayEnabled,
           codEnabled: typeof body.codEnabled === 'boolean' ? body.codEnabled : existing.codEnabled,
           updatedAt: new Date(),
@@ -2094,36 +2719,16 @@ async function startServer() {
     }
   });
 
-  // Super Admin: Manage Admin Users
+  // Admin Access Management — locked strictly to sole owner email
   app.post('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
-    try {
-      const currentAdmin = (req as AuthRequest & { adminUser?: typeof adminUsers.$inferSelect }).adminUser;
-      if (currentAdmin?.role !== 'super_admin') {
-        res.status(403).json({ error: 'Only the Super Admin can invite new store admins.' });
-        return;
-      }
-      const email = String(req.body?.email ?? '').trim().toLowerCase();
-      const displayName = String(req.body?.displayName ?? '').trim() || email.split('@')[0];
-      const role = req.body?.role === 'super_admin' ? 'super_admin' : 'shopkeeper';
-      if (!email || !email.includes('@')) {
-        res.status(400).json({ error: 'Valid Google email is required.' });
-        return;
-      }
-
-      const [created] = await db
-        .insert(adminUsers)
-        .values({
-          uid: `pending-${crypto.randomUUID()}`,
-          email,
-          displayName,
-          role,
-        })
-        .returning();
-      res.status(201).json({ adminUser: { ...created, createdAt: created.createdAt.toISOString() } });
-    } catch (error) {
-      console.error('Create admin user error:', error);
-      res.status(500).json({ error: 'Unable to add admin user.' });
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    if (email !== OWNER_EMAIL) {
+      res.status(403).json({
+        error: `Only ${OWNER_EMAIL} is permitted as the storefront admin email. Additional admin emails are disabled.`,
+      });
+      return;
     }
+    res.status(200).json({ message: 'Owner account is already active.' });
   });
 
   app.delete('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) => {
@@ -2146,20 +2751,43 @@ async function startServer() {
     }
   });
 
-  // Vite Middleware (Dev) or Static Assets (Prod)
+  // Vite Middleware (Dev) or Static Assets (Prod) with SEO meta injection for /, /product/:slug & policy routes
   const isProd = process.env.NODE_ENV === 'production';
+  const seoRoutes = ['/', '/product/:slug', '/privacy', '/refund', '/shipping', '/terms'];
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    app.get(seoRoutes, async (req, res, next) => {
+      try {
+        const rawHtml = await fs.readFile(path.resolve(__dirname, 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const origin = `${req.protocol}://${req.get('host')}`;
+        const finalHtml = await injectSeoMeta(transformed, req.originalUrl, origin);
+        res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    const indexHtmlPath = path.join(distPath, 'index.html');
+    app.use(express.static(distPath, { index: false }));
+    app.get(seoRoutes, async (req, res) => {
+      try {
+        const rawHtml = await fs.readFile(indexHtmlPath, 'utf-8');
+        const origin = `${req.protocol}://${req.get('host')}`;
+        const finalHtml = await injectSeoMeta(rawHtml, req.originalUrl, origin);
+        res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+      } catch {
+        res.sendFile(indexHtmlPath);
+      }
+    });
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(indexHtmlPath);
     });
   }
 

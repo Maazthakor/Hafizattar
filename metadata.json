@@ -1,5 +1,5 @@
 {
-  "name": "Noor Al-Oud — Artisanal Arabic Attars & Perfume Oils",
+  "name": "Al-Hafiz Perfume — Artisanal Arabic Attars & Perfume Oils",
   "description": "Luxury Arabic attars, pure aged oud, white musk, and artisanal perfume oils with one-minute guest checkout and AI-assisted shopkeeper studio.",
   "requestFramePermissions": ["microphone", "camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
