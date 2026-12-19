@@ -4,10 +4,6 @@ import {
   categories,
   communityPosts,
   coupons,
-  customers,
-  orderItems,
-  orders,
-  payments,
   productImages,
   productVariants,
   products,
@@ -42,10 +38,10 @@ async function runSeedIfEmpty(): Promise<void> {
       heroSubheadline:
         'Small-batch alcohol-free perfume oils matured in copper degs and sandalwood vessels. Delivered across India with one-minute guest checkout.',
       promoBannerText: 'Use code HAFIZ10 for 10% off your first flacon',
-      upiId: 'alhafizperfume@okicici',
+      upiId: '',
       razorpayEnabled: true,
       codEnabled: false,
-      newsletterSubscribersCount: 428,
+      newsletterSubscribersCount: 0,
     });
   }
 
@@ -402,65 +398,4 @@ async function runSeedIfEmpty(): Promise<void> {
         'Apply one drop of Musk Al-Sultan White Velvet on your wrists first, then half a swipe of Al-Shams Oud—it softens the smoke into creamy sandalwood.',
     },
   ]);
-
-  // Seed one realistic recent order for shopkeeper dashboard visibility
-  const [seedCust] = await db
-    .insert(customers)
-    .values({
-      name: 'Aarav Desai',
-      phone: '9825411220',
-      email: '',
-      address: '14 Gulmohar Courtyard, Navrangpura',
-      city: 'Ahmedabad',
-      state: 'Gujarat',
-      pincode: '380009',
-      totalOrders: 1,
-      totalSpent: 2150,
-    })
-    .returning();
-
-  const [seedOrd] = await db
-    .insert(orders)
-    .values({
-      orderCode: 'AHP-10421',
-      customerId: seedCust.id,
-      customerName: 'Aarav Desai',
-      customerPhone: '9825411220',
-      deliveryAddress: '14 Gulmohar Courtyard, Navrangpura',
-      city: 'Ahmedabad',
-      state: 'Gujarat',
-      pincode: '380009',
-      orderNotes: 'Please include brass applicator sample.',
-      subtotal: 2150,
-      deliveryCharge: 0,
-      discountAmount: 0,
-      couponCode: '',
-      totalAmount: 2150,
-      paymentMethod: 'COD',
-      paymentStatus: 'pending',
-      orderStatus: 'Confirmed',
-      upiReference: '',
-    })
-    .returning();
-
-  await db.insert(orderItems).values({
-    orderId: seedOrd.id,
-    productId: insertedProducts[0]?.id ?? null,
-    variantId: null,
-    productName: 'Al-Shams Royal Cambodian Oud',
-    sizeLabel: '6ml',
-    unitPrice: 2150,
-    quantity: 1,
-    lineTotal: 2150,
-  });
-
-  await db.insert(payments).values({
-    orderId: seedOrd.id,
-    provider: 'cod',
-    providerOrderId: 'AHP-10421',
-    providerPaymentId: '',
-    signatureVerified: false,
-    amount: 2150,
-    status: 'created',
-  });
 }

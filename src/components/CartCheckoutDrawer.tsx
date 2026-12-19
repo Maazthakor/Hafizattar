@@ -102,6 +102,31 @@ export function CartCheckoutDrawer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  // Capture incomplete checkout interest for WhatsApp recovery once phone is entered
+  useEffect(() => {
+    if (step !== 'checkout' || items.length === 0) return;
+    const digits = customerPhone.replace(/\D/g, '');
+    if (digits.length < 10) return;
+    const timer = window.setTimeout(() => {
+      const itemsSummary = items
+        .map((i) => `${i.productName} (${i.sizeLabel}) x${i.quantity}`)
+        .join(', ');
+      fetch('/api/cart/capture', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: customerName.trim(),
+          customerPhone: digits,
+          itemsSummary,
+          subtotal,
+        }),
+      }).catch(() => {
+        // non-blocking recovery capture
+      });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [step, customerPhone, customerName, items, subtotal]);
+
   const handleApplyCoupon = async (overrideCode?: string) => {
     const codeToUse = (overrideCode ?? couponInput).trim();
     if (!codeToUse) return;
@@ -110,7 +135,7 @@ export function CartCheckoutDrawer({
       const res = await fetch('/api/coupons/validate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: codeToUse, subtotal }),
+        body: JSON.stringify({ code: codeToUse, subtotal, customerPhone }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -681,19 +706,28 @@ export function CartCheckoutDrawer({
                 </div>
 
                 {paymentMethod === 'UPI' && (
-                  <div className="bg-[#FFFFFF] border border-[#141715]/12 rounded-xl p-3.5 text-xs space-y-2">
-                    <div>
-                      Send <strong className="tabular-nums">{formatINR(totalAmount)}</strong> to UPI ID:{' '}
-                      <span className="font-mono font-semibold text-[#0B3B2B]">{settings.upiId}</span>
+                  settings.upiId.trim() ? (
+                    <div className="bg-[#FFFFFF] border border-[#141715]/12 rounded-xl p-3.5 text-xs space-y-2">
+                      <div>
+                        Send <strong className="tabular-nums">{formatINR(totalAmount)}</strong> to UPI ID:{' '}
+                        <span className="font-mono font-semibold text-[#0B3B2B]">{settings.upiId}</span>
+                      </div>
+                      <input
+                        type="text"
+                        value={upiReference}
+                        onChange={(e) => setUpiReference(e.target.value)}
+                        placeholder="Optional UPI Transaction / UTR Number"
+                        className="w-full px-3 py-2 rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono text-xs"
+                      />
+                      <p className="text-[11px] text-[#141715]/60">
+                        Orders paid via UPI Direct are dispatched once we verify the UTR payment in our bank account.
+                      </p>
                     </div>
-                    <input
-                      type="text"
-                      value={upiReference}
-                      onChange={(e) => setUpiReference(e.target.value)}
-                      placeholder="Optional UPI Transaction / UTR Number"
-                      className="w-full px-3 py-2 rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono text-xs"
-                    />
-                  </div>
+                  ) : (
+                    <p className="text-xs text-[#92400E] bg-[#FEF3C7] px-3 py-2 rounded-lg">
+                      UPI Direct is not available yet because the store UPI ID has not been set in Store Settings. Please select Razorpay Online.
+                    </p>
+                  )
                 )}
 
                 {paymentMethod === 'RAZORPAY' && !razorpayConfigured && (
@@ -749,7 +783,7 @@ export function CartCheckoutDrawer({
                 <button
                   type="submit"
                   form="guest-checkout-form"
-                  disabled={submitting}
+                  disabled={submitting || (paymentMethod === 'UPI' && !settings.upiId.trim())}
                   className="w-full py-3 text-sm font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-xl hover:bg-[#092A20] disabled:opacity-50 transition-colors cursor-pointer tabular-nums"
                 >
                   {submitting

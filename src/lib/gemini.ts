@@ -164,3 +164,77 @@ Return a refined, accurate JSON suggestion in English for the product listing. A
     suggestedPrice24ml: Number(parsed.suggestedPrice24ml) || 4200,
   };
 }
+
+export async function draftCommunityReply(params: {
+  title: string;
+  body: string;
+  shopName?: string;
+}): Promise<string> {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+  }
+
+  const response: GenerateContentResponse = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: {
+      parts: [
+        {
+          text: `You are the master perfumer at ${params.shopName || 'Al-Hafiz Perfume'}, a boutique Indian artisanal Arabic attar house.
+Write a warm, helpful, concise reply (2-3 sentences max) to this customer question:
+Title: ${params.title}
+Question: ${params.body}
+
+Focus on practical attar advice (application, layering, alcohol-free longevity, or gifting). Do not invent discounts or fake order policies.`,
+        },
+      ],
+    },
+  });
+
+  return (response.text ?? '').trim();
+}
+
+export async function translateProductCopy(params: {
+  name: string;
+  description: string;
+  notes?: string;
+}): Promise<{ english: string; hindi: string; gujarati: string }> {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+  }
+
+  const response: GenerateContentResponse = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: {
+      parts: [
+        {
+          text: `Create refined, concise luxury attar marketing descriptions (2 sentences each) in English, Hindi (Devanagari script), and Gujarati (Gujarati script) for:
+Name: ${params.name}
+Current description: ${params.description}
+Notes: ${params.notes || ''}`,
+        },
+      ],
+    },
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          english: { type: Type.STRING },
+          hindi: { type: Type.STRING },
+          gujarati: { type: Type.STRING },
+        },
+      },
+    },
+  });
+
+  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+    english?: string;
+    hindi?: string;
+    gujarati?: string;
+  };
+  return {
+    english: parsed.english || params.description,
+    hindi: parsed.hindi || '',
+    gujarati: parsed.gujarati || '',
+  };
+}

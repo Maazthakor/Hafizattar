@@ -14,6 +14,7 @@ import {
   Printer,
   Settings,
   ShoppingBag,
+  Sparkles,
   Tag,
   Trash2,
   Upload,
@@ -21,7 +22,9 @@ import {
 } from 'lucide-react';
 import { auth, authFetch, logOut, signInWithGoogle } from '../lib/firebase';
 import { formatINR } from '../lib/imageUtils';
+import { calculateInclusiveGst } from '../lib/storeLogic';
 import type {
+  AbandonedCartDTO,
   AdminUserDTO,
   CategoryDTO,
   CommunityPostDTO,
@@ -69,10 +72,20 @@ export function ShopkeeperDashboard({
   const [reviews, setReviews] = useState<ReviewDTO[]>([]);
   const [communityPosts, setCommunityPosts] = useState<CommunityPostDTO[]>([]);
   const [adminUsers, setAdminUsers] = useState<AdminUserDTO[]>([]);
+  const [abandonedCarts, setAbandonedCarts] = useState<AbandonedCartDTO[]>([]);
 
   const [editingProduct, setEditingProduct] = useState<ProductDTO | null>(null);
   const [productSearch, setProductSearch] = useState('');
   const [invoiceOrder, setInvoiceOrder] = useState<OrderDTO | null>(null);
+  const [invoiceGstRate, setInvoiceGstRate] = useState<5 | 18>(18);
+  const [multilingualModal, setMultilingualModal] = useState<{
+    productName: string;
+    english: string;
+    hindi: string;
+    gujarati: string;
+  } | null>(null);
+  const [loadingAiId, setLoadingAiId] = useState<string | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
 
   // CSV Bulk Import state
   const [showCsvModal, setShowCsvModal] = useState(false);
@@ -87,6 +100,9 @@ export function ShopkeeperDashboard({
   const [newCouponType, setNewCouponType] = useState<'percent' | 'flat'>('percent');
   const [newCouponValue, setNewCouponValue] = useState('10');
   const [newCouponMin, setNewCouponMin] = useState('999');
+  const [newCouponLimit, setNewCouponLimit] = useState('');
+  const [newCouponExpiry, setNewCouponExpiry] = useState('');
+  const [newCouponOnePerPhone, setNewCouponOnePerPhone] = useState(false);
 
   const [announceTitle, setAnnounceTitle] = useState('');
   const [announceBody, setAnnounceBody] = useState('');
@@ -130,6 +146,7 @@ export function ShopkeeperDashboard({
       setReviews(data.reviews);
       setCommunityPosts(data.communityPosts);
       setAdminUsers(data.adminUsers);
+      setAbandonedCarts(data.abandonedCarts || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load dashboard.');
     } finally {
@@ -164,10 +181,45 @@ export function ShopkeeperDashboard({
   const getWhatsAppCustomerHref = (ord: OrderDTO) => {
     const cleanPhone = ord.customerPhone.replace(/\D/g, '');
     const fullPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+    const trackUrl = `${window.location.origin}/?track=${encodeURIComponent(ord.orderCode)}`;
+    const statusLine: Record<OrderDTO['orderStatus'], string> = {
+      Pending: 'has been received and is awaiting confirmation.',
+      Confirmed: 'is *Confirmed* and queued for hand-packing.',
+      Processing: 'is currently being packed with protective cushioning.',
+      Shipped: 'has been *Shipped* and is on its way to you.',
+      Delivered: 'has been *Delivered*. We hope you enjoy the fragrance!',
+      Cancelled: 'has been *Cancelled*. Please reply if you need assistance.',
+    };
     const msg = encodeURIComponent(
-      `Assalamu Alaikum ${ord.customerName}, thank you for ordering from ${settings?.shopName ?? 'Al-Hafiz Perfume'}. Your order *${ord.orderCode}* (${formatINR(ord.totalAmount)}) is currently *${ord.orderStatus}*.`,
+      `Assalamu Alaikum ${ord.customerName},\nUpdate from *${settings?.shopName ?? 'Al-Hafiz Perfume'}*: your order *${ord.orderCode}* (${formatINR(ord.totalAmount)}) ${statusLine[ord.orderStatus]}\n\nTrack your order anytime:\n${trackUrl}`,
     );
     return `https://wa.me/${fullPhone}?text=${msg}`;
+  };
+
+  const handleGenerateMultilingual = async (p: ProductDTO) => {
+    setLoadingAiId(`copy-${p.id}`);
+    try {
+      const res = await authFetch('/api/ai/translate-description', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: p.name,
+          description: p.description,
+          notes: `${p.topNotes}, ${p.middleNotes}, ${p.baseNotes}`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not generate copy.');
+      setMultilingualModal({
+        productName: p.name,
+        english: data.copy.english,
+        hindi: data.copy.hindi,
+        gujarati: data.copy.gujarati,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'AI copy generation failed.');
+    } finally {
+      setLoadingAiId(null);
+    }
   };
 
   const handleDuplicateProduct = async (id: number) => {
@@ -619,6 +671,15 @@ export function ShopkeeperDashboard({
                       </button>
                       <button
                         type="button"
+                        disabled={loadingAiId === `copy-${p.id}`}
+                        onClick={() => void handleGenerateMultilingual(p)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#F9F6F0] border border-[#D4AF63]/60 text-[#8E6923] rounded hover:bg-[#F1ECE1] cursor-pointer disabled:opacity-50"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>{loadingAiId === `copy-${p.id}` ? 'Writing...' : 'EN/HI/GU'}</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleDeleteProduct(p.id)}
                         className="px-2 py-1 text-[11px] text-[#991B1B] hover:bg-[#FEE2E2] rounded cursor-pointer"
                       >
@@ -635,6 +696,72 @@ export function ShopkeeperDashboard({
             <h1 className="font-display text-3xl font-semibold text-[#141715]">
               Orders & Fulfillment ({orders.length})
             </h1>
+
+            {/* Abandoned Carts Recovery Panel */}
+            {abandonedCarts.filter((c) => c.status === 'open').length > 0 && (
+              <div className="bg-[#FFFFFF] border border-[#D4AF63]/50 rounded-xl p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-xl font-semibold text-[#141715]">
+                      Abandoned Carts — WhatsApp Recovery ({abandonedCarts.filter((c) => c.status === 'open').length})
+                    </h2>
+                    <p className="text-xs text-[#141715]/60">
+                      Shoppers who entered their mobile number at checkout without finishing the order.
+                    </p>
+                  </div>
+                </div>
+                <div className="divide-y divide-[#141715]/8">
+                  {abandonedCarts
+                    .filter((c) => c.status === 'open')
+                    .slice(0, 6)
+                    .map((cart) => {
+                      const cleanPhone = cart.customerPhone.replace(/\D/g, '');
+                      const fullPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+                      const recoveryHref = `https://wa.me/${fullPhone}?text=${encodeURIComponent(
+                        `Assalamu Alaikum ${cart.customerName || 'there'}, you left ${cart.itemsSummary} (${formatINR(cart.subtotal)}) in your bag at ${settings?.shopName ?? 'Al-Hafiz Perfume'}. Would you like help completing your order? ${window.location.origin}`,
+                      )}`;
+                      return (
+                        <div
+                          key={cart.id}
+                          className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[#141715]">
+                              {cart.customerName || 'Guest Shopper'} · {cart.customerPhone}{' '}
+                              <span className="text-[#0B3B2B] tabular-nums">({formatINR(cart.subtotal)})</span>
+                            </div>
+                            <div className="text-[#141715]/65 truncate max-w-lg">{cart.itemsSummary}</div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <a
+                              href={recoveryHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-3 py-1.5 rounded-lg bg-[#0B3B2B] text-white font-semibold hover:bg-[#092A20]"
+                            >
+                              Send WhatsApp Reminder
+                            </a>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await authFetch(`/api/admin/abandoned-carts/${cart.id}`, {
+                                  method: 'PATCH',
+                                  body: JSON.stringify({ status: 'dismissed' }),
+                                });
+                                await loadDashboard();
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-[#141715]/15 text-[#141715]/65 cursor-pointer"
+                            >
+                              Dismiss
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
             <div className="space-y-4">
               {orders.map((ord) => (
                 <div
@@ -816,9 +943,25 @@ export function ShopkeeperDashboard({
           </div>
         ) : activeTab === 'inventory' ? (
           <div className="space-y-5 max-w-5xl">
-            <h1 className="font-display text-3xl font-semibold text-[#141715]">
-              Inventory Control
-            </h1>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h1 className="font-display text-3xl font-semibold text-[#141715]">
+                Inventory Control
+              </h1>
+              {lowStockVariants.length > 0 && (
+                <a
+                  href={`https://wa.me/${(settings?.whatsappNumber ?? '').replace(/\D/g, '')}?text=${encodeURIComponent(
+                    `Low Stock Alert (${settings?.shopName ?? 'Al-Hafiz Perfume'}):\n${lowStockVariants
+                      .map((lv) => `• ${lv.productName} (${lv.sizeLabel}): ${lv.stockQuantity} left`)
+                      .join('\n')}`,
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#92400E]"
+                >
+                  Send Low-Stock Alert ({lowStockVariants.length}) on WhatsApp
+                </a>
+              )}
+            </div>
             <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl overflow-hidden">
               <table className="w-full text-left text-xs">
                 <thead className="bg-[#F9F6F0] border-b border-[#141715]/10 text-[#141715]/65">
@@ -880,64 +1023,99 @@ export function ShopkeeperDashboard({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await authFetch('/api/admin/coupons', {
+                const res = await authFetch('/api/admin/coupons', {
                   method: 'POST',
                   body: JSON.stringify({
                     code: newCouponCode,
                     discountType: newCouponType,
                     discountValue: Number(newCouponValue),
                     minOrderAmount: Number(newCouponMin),
+                    usageLimit: newCouponLimit ? Number(newCouponLimit) : null,
+                    expiresAt: newCouponExpiry || null,
+                    onePerPhone: newCouponOnePerPhone,
                   }),
                 });
-                setNewCouponCode('');
-                await loadDashboard();
-                onCatalogMutated();
-                showToast('Coupon created.');
+                if (res.ok) {
+                  setNewCouponCode('');
+                  setNewCouponLimit('');
+                  setNewCouponExpiry('');
+                  setNewCouponOnePerPhone(false);
+                  await loadDashboard();
+                  onCatalogMutated();
+                  showToast('Coupon created.');
+                }
               }}
-              className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-5 grid grid-cols-1 sm:grid-cols-5 gap-3"
+              className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-5 space-y-3"
             >
-              <input
-                type="text"
-                required
-                value={newCouponCode}
-                onChange={(e) => setNewCouponCode(e.target.value)}
-                placeholder="CODE (e.g. OUD20)"
-                className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono uppercase"
-              />
-              <select
-                value={newCouponType}
-                onChange={(e) => setNewCouponType(e.target.value as 'percent' | 'flat')}
-                className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
-              >
-                <option value="percent">% Off</option>
-                <option value="flat">Flat ₹ Off</option>
-              </select>
-              <input
-                type="number"
-                required
-                value={newCouponValue}
-                onChange={(e) => setNewCouponValue(e.target.value)}
-                placeholder="Value"
-                className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
-              />
-              <input
-                type="number"
-                value={newCouponMin}
-                onChange={(e) => setNewCouponMin(e.target.value)}
-                placeholder="Min Order ₹"
-                className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
-              />
-              <button
-                type="submit"
-                className="px-4 py-2 text-xs font-semibold bg-[#0B3B2B] text-white rounded-lg cursor-pointer"
-              >
-                Create Coupon
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <input
+                  type="text"
+                  required
+                  value={newCouponCode}
+                  onChange={(e) => setNewCouponCode(e.target.value)}
+                  placeholder="CODE (e.g. OUD20)"
+                  className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono uppercase"
+                />
+                <select
+                  value={newCouponType}
+                  onChange={(e) => setNewCouponType(e.target.value as 'percent' | 'flat')}
+                  className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                >
+                  <option value="percent">% Off</option>
+                  <option value="flat">Flat ₹ Off</option>
+                </select>
+                <input
+                  type="number"
+                  required
+                  value={newCouponValue}
+                  onChange={(e) => setNewCouponValue(e.target.value)}
+                  placeholder="Value"
+                  className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
+                />
+                <input
+                  type="number"
+                  value={newCouponMin}
+                  onChange={(e) => setNewCouponMin(e.target.value)}
+                  placeholder="Min Order ₹"
+                  className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  type="number"
+                  min={1}
+                  value={newCouponLimit}
+                  onChange={(e) => setNewCouponLimit(e.target.value)}
+                  placeholder="Usage cap (optional)"
+                  className="w-40 px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
+                />
+                <input
+                  type="date"
+                  value={newCouponExpiry}
+                  onChange={(e) => setNewCouponExpiry(e.target.value)}
+                  aria-label="Coupon expiry date"
+                  className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                />
+                <label className="inline-flex items-center gap-1.5 text-xs text-[#141715]/75 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newCouponOnePerPhone}
+                    onChange={(e) => setNewCouponOnePerPhone(e.target.checked)}
+                  />
+                  <span>One use per phone</span>
+                </label>
+                <button
+                  type="submit"
+                  className="ml-auto px-4 py-2 text-xs font-semibold bg-[#0B3B2B] text-white rounded-lg cursor-pointer"
+                >
+                  Create Coupon
+                </button>
+              </div>
             </form>
 
             <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl divide-y divide-[#141715]/8">
               {coupons.map((c) => (
-                <div key={c.id} className="p-4 flex items-center justify-between gap-4 text-xs">
+                <div key={c.id} className="p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
                   <div>
                     <span className="font-mono font-bold text-sm text-[#141715]">{c.code}</span>
                     <span className="ml-2 text-[#141715]/65">
@@ -946,6 +1124,12 @@ export function ShopkeeperDashboard({
                         : `${formatINR(c.discountValue)} off`}{' '}
                       above {formatINR(c.minOrderAmount)}
                     </span>
+                    <div className="text-[11px] text-[#141715]/50 mt-0.5 tabular-nums">
+                      Used: {c.usedCount ?? 0}
+                      {c.usageLimit ? ` / ${c.usageLimit}` : ''}
+                      {c.expiresAt ? ` · Expires ${new Date(c.expiresAt).toLocaleDateString()}` : ''}
+                      {c.onePerPhone ? ' · 1 per phone' : ''}
+                    </div>
                   </div>
                   <div className="flex items-center gap-3">
                     <button
@@ -1045,25 +1229,103 @@ export function ShopkeeperDashboard({
                   key={post.id}
                   className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-4 space-y-2 text-xs"
                 >
-                  <div className="flex justify-between">
-                    <span className="font-semibold text-sm text-[#141715]">{post.title}</span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await authFetch(`/api/admin/community/${post.id}`, { method: 'DELETE' });
-                        await loadDashboard();
-                        onCatalogMutated();
-                      }}
-                      className="text-[#991B1B] cursor-pointer"
-                    >
-                      Remove
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm text-[#141715]">{post.title}</span>
+                      {!post.isApproved && (
+                        <span className="text-[10px] font-semibold text-[#92400E] bg-[#FEF3C7] px-1.5 py-0.5 rounded">
+                          Pending approval
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await authFetch(`/api/admin/community/${post.id}`, {
+                            method: 'PATCH',
+                            body: JSON.stringify({ isApproved: !post.isApproved }),
+                          });
+                          await loadDashboard();
+                          onCatalogMutated();
+                        }}
+                        className="font-semibold text-[#0B3B2B] cursor-pointer"
+                      >
+                        {post.isApproved ? 'Hide' : 'Approve'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await authFetch(`/api/admin/community/${post.id}`, { method: 'DELETE' });
+                          await loadDashboard();
+                          onCatalogMutated();
+                        }}
+                        className="text-[#991B1B] cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
                   </div>
                   <p className="text-[#141715]/75">{post.body}</p>
                   {post.replyText && (
                     <p className="text-[#0B3B2B] bg-[#F9F6F0] p-2 rounded">
                       Reply: {post.replyText}
                     </p>
+                  )}
+                  {!post.isAdminPost && (
+                    <div className="pt-2 border-t border-[#141715]/8 space-y-2">
+                      <div className="flex flex-wrap gap-2">
+                        <input
+                          type="text"
+                          value={replyDrafts[post.id] ?? post.replyText ?? ''}
+                          onChange={(e) =>
+                            setReplyDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))
+                          }
+                          placeholder="Write perfumer reply..."
+                          className="flex-1 min-w-[200px] px-3 py-1.5 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                        />
+                        <button
+                          type="button"
+                          disabled={loadingAiId === `reply-${post.id}`}
+                          onClick={async () => {
+                            setLoadingAiId(`reply-${post.id}`);
+                            try {
+                              const res = await authFetch('/api/ai/draft-community-reply', {
+                                method: 'POST',
+                                body: JSON.stringify({ title: post.title, body: post.body }),
+                              });
+                              const data = await res.json();
+                              if (!res.ok) throw new Error(data.error || 'Draft failed');
+                              setReplyDrafts((prev) => ({ ...prev, [post.id]: data.draft }));
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : 'AI draft failed.');
+                            } finally {
+                              setLoadingAiId(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-[#D4AF63]/60 text-[#8E6923] cursor-pointer disabled:opacity-50"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>{loadingAiId === `reply-${post.id}` ? 'Drafting...' : 'AI Draft'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const txt = (replyDrafts[post.id] ?? '').trim();
+                            await authFetch(`/api/admin/community/${post.id}`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ replyText: txt, isApproved: true }),
+                            });
+                            await loadDashboard();
+                            onCatalogMutated();
+                            showToast('Reply saved & post approved.');
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#0B3B2B] text-white cursor-pointer"
+                        >
+                          Save & Approve
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               ))}
@@ -1078,6 +1340,11 @@ export function ShopkeeperDashboard({
                 >
                   <div>
                     <span className="font-semibold">{r.authorName}</span> ({r.rating}★): {r.comment}
+                    {!r.isApproved && (
+                      <span className="ml-2 text-[10px] font-semibold text-[#92400E] bg-[#FEF3C7] px-1.5 py-0.5 rounded">
+                        Pending approval
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -1141,6 +1408,14 @@ export function ShopkeeperDashboard({
             <h1 className="font-display text-3xl font-semibold text-[#141715]">
               Store Settings & Super Admin
             </h1>
+
+            {(!settingsForm.upiId.trim() ||
+              settingsForm.upiId.trim().toLowerCase() === 'alhafizperfume@okicici' ||
+              settingsForm.whatsappNumber.replace(/\D/g, '') === '919825012345') && (
+              <div className="bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#92400E] rounded-xl p-4 text-xs leading-relaxed">
+                <strong>Before going live:</strong> Update your real WhatsApp number, business address, support email, and verified UPI ID below so customer payments and messages reach you directly. Also remove any sample orders or coupons you don’t plan to honor.
+              </div>
+            )}
 
             <form
               onSubmit={async (e) => {
@@ -1386,65 +1661,171 @@ export function ShopkeeperDashboard({
           </div>
         )}
 
-        {/* Printable Invoice Modal */}
-        {invoiceOrder && (
-          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl max-w-lg w-full p-8 space-y-4 text-xs">
-              <div className="flex justify-between border-b pb-4">
-                <div>
-                  <h3 className="font-display text-2xl font-semibold">{settings?.shopName}</h3>
-                  <p className="text-[#141715]/60">{settings?.address}</p>
-                </div>
-                <div className="text-right font-mono">
-                  <div className="font-bold">{invoiceOrder.orderCode}</div>
-                  <div>{new Date(invoiceOrder.createdAt).toLocaleDateString()}</div>
-                </div>
-              </div>
-
-              <div>
-                <div className="font-semibold">Bill & Ship To:</div>
-                <div>{invoiceOrder.customerName} ({invoiceOrder.customerPhone})</div>
-                <div>
-                  {invoiceOrder.deliveryAddress}, {invoiceOrder.city}, {invoiceOrder.state}{' '}
-                  {invoiceOrder.pincode}
-                </div>
-              </div>
-
-              <div className="border-t border-b py-3 space-y-1.5 tabular-nums">
-                {invoiceOrder.items.map((item) => (
-                  <div key={item.id} className="flex justify-between">
-                    <span>
-                      {item.productName} ({item.sizeLabel}) × {item.quantity}
-                    </span>
-                    <span>{formatINR(item.lineTotal)}</span>
+        {/* Multilingual AI Copy Modal */}
+        {multilingualModal && (
+          <div
+            className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+            onClick={() => setMultilingualModal(null)}
+          >
+            <div
+              className="bg-[#F9F6F0] rounded-2xl max-w-xl w-full p-6 space-y-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 className="font-display text-2xl font-semibold text-[#141715]">
+                {multilingualModal.productName} — Multilingual Copy
+              </h3>
+              {[
+                { label: 'English', text: multilingualModal.english },
+                { label: 'Hindi (हिन्दी)', text: multilingualModal.hindi },
+                { label: 'Gujarati (ગુજરાતી)', text: multilingualModal.gujarati },
+              ].map((lang) => (
+                <div key={lang.label} className="bg-white border border-[#141715]/10 rounded-xl p-3.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#0B3B2B]">
+                    <span>{lang.label}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(lang.text);
+                        showToast(`${lang.label} copy copied.`);
+                      }}
+                      className="underline cursor-pointer"
+                    >
+                      Copy
+                    </button>
                   </div>
-                ))}
-              </div>
-
-              <div className="flex justify-between font-bold text-sm tabular-nums">
-                <span>Total ({invoiceOrder.paymentMethod})</span>
-                <span>{formatINR(invoiceOrder.totalAmount)}</span>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2 no-print">
+                  <p className="text-sm text-[#141715]/80 leading-relaxed">{lang.text}</p>
+                </div>
+              ))}
+              <div className="flex justify-end">
                 <button
                   type="button"
-                  onClick={() => setInvoiceOrder(null)}
-                  className="px-4 py-2 border rounded-lg cursor-pointer"
+                  onClick={() => setMultilingualModal(null)}
+                  className="px-4 py-2 text-xs font-semibold bg-[#0B3B2B] text-white rounded-lg cursor-pointer"
                 >
                   Close
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="px-4 py-2 bg-[#0B3B2B] text-white rounded-lg font-semibold cursor-pointer"
-                >
-                  Print Invoice
                 </button>
               </div>
             </div>
           </div>
         )}
+
+        {/* Printable GST Tax Invoice Modal */}
+        {invoiceOrder && (() => {
+          const gst = calculateInclusiveGst(invoiceOrder.totalAmount, invoiceGstRate);
+          return (
+            <div
+              className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+              onClick={() => setInvoiceOrder(null)}
+            >
+              <div
+                className="bg-white rounded-2xl max-w-lg w-full p-8 space-y-4 text-xs shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex justify-between border-b pb-4">
+                  <div>
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8E6923]">
+                      Tax Invoice (GST Inclusive)
+                    </p>
+                    <h3 className="font-display text-2xl font-semibold">{settings?.shopName}</h3>
+                    <p className="text-[#141715]/60">{settings?.address}</p>
+                    <p className="text-[#141715]/60">{settings?.supportEmail}</p>
+                  </div>
+                  <div className="text-right font-mono">
+                    <div className="font-bold">INV-{invoiceOrder.orderCode}</div>
+                    <div>{new Date(invoiceOrder.createdAt).toLocaleDateString('en-IN')}</div>
+                    <div className="text-[#141715]/60 mt-1">HSN: 3303</div>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="font-semibold">Bill & Ship To:</div>
+                  <div>{invoiceOrder.customerName} ({invoiceOrder.customerPhone})</div>
+                  <div>
+                    {invoiceOrder.deliveryAddress}, {invoiceOrder.city}, {invoiceOrder.state}{' '}
+                    {invoiceOrder.pincode}
+                  </div>
+                </div>
+
+                <div className="border-t border-b py-3 space-y-1.5 tabular-nums">
+                  {invoiceOrder.items.map((item) => (
+                    <div key={item.id} className="flex justify-between">
+                      <span>
+                        {item.productName} ({item.sizeLabel}) × {item.quantity}
+                      </span>
+                      <span>{formatINR(item.lineTotal)}</span>
+                    </div>
+                  ))}
+                  {invoiceOrder.discountAmount > 0 && (
+                    <div className="flex justify-between text-[#0B3B2B]">
+                      <span>Discount ({invoiceOrder.couponCode})</span>
+                      <span>−{formatINR(invoiceOrder.discountAmount)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-[#141715]/65">
+                    <span>Shipping</span>
+                    <span>{invoiceOrder.deliveryCharge === 0 ? 'Complimentary' : formatINR(invoiceOrder.deliveryCharge)}</span>
+                  </div>
+                </div>
+
+                <div className="space-y-1 text-[11px] text-[#141715]/70 tabular-nums">
+                  <div className="flex justify-between">
+                    <span>Taxable Value</span>
+                    <span>₹{gst.taxableValue.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>CGST ({invoiceGstRate / 2}%)</span>
+                    <span>₹{gst.cgst.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>SGST ({invoiceGstRate / 2}%)</span>
+                    <span>₹{gst.sgst.toFixed(2)}</span>
+                  </div>
+                </div>
+
+                <div className="flex justify-between font-bold text-sm pt-2 border-t tabular-nums">
+                  <span>Grand Total ({invoiceOrder.paymentMethod})</span>
+                  <span>{formatINR(invoiceOrder.totalAmount)}</span>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 no-print">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-[#141715]/60">GST Rate:</span>
+                    {([5, 18] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setInvoiceGstRate(r)}
+                        className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                          invoiceGstRate === r
+                            ? 'bg-[#0B3B2B] text-white'
+                            : 'bg-[#F1ECE1] text-[#141715]/70'
+                        }`}
+                      >
+                        {r}%
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setInvoiceOrder(null)}
+                      className="px-4 py-2 border rounded-lg cursor-pointer"
+                    >
+                      Close
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="px-4 py-2 bg-[#0B3B2B] text-white rounded-lg font-semibold cursor-pointer"
+                    >
+                      Print / Save PDF
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </main>
     </div>
   );

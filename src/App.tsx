@@ -45,6 +45,10 @@ const ProductShareModal = lazy(() =>
 const ShopkeeperDashboard = lazy(() =>
   import('./components/ShopkeeperDashboard').then((m) => ({ default: m.ShopkeeperDashboard })),
 );
+const PolicyModal = lazy(() =>
+  import('./components/PolicyModal').then((m) => ({ default: m.PolicyModal })),
+);
+import type { PolicyKey } from './components/PolicyModal';
 
 const CART_STORAGE_KEY = 'al_hafiz_cart_v1';
 const LEGACY_CART_STORAGE_KEY = 'noor_al_oud_cart_v1';
@@ -83,10 +87,10 @@ export default function App() {
     heroSubheadline:
       'Small-batch alcohol-free perfume oils matured in copper degs and sandalwood vessels. Delivered across India with one-minute guest checkout.',
     promoBannerText: 'Use code HAFIZ10 for 10% off your first flacon',
-    upiId: 'alhafizperfume@okicici',
+    upiId: '',
     razorpayEnabled: true,
     codEnabled: false,
-    newsletterSubscribersCount: 428,
+    newsletterSubscribersCount: 0,
   });
   const [categories, setCategories] = useState<CategoryDTO[]>([]);
   const [products, setProducts] = useState<ProductDTO[]>([]);
@@ -134,6 +138,7 @@ export default function App() {
   const [showFinder, setShowFinder] = useState(false);
   const [showCompare, setShowCompare] = useState(false);
   const [showTracker, setShowTracker] = useState(false);
+  const [activePolicy, setActivePolicy] = useState<PolicyKey | null>(null);
   const [cartFeedback, setCartFeedback] = useState('');
   const [cartPulseKey, setCartPulseKey] = useState(0);
   const [promoCopied, setPromoCopied] = useState(false);
@@ -178,7 +183,7 @@ export default function App() {
       setCommunityPosts(data.communityPosts || []);
       setRazorpayConfigured(Boolean(data.razorpayConfigured));
 
-      // Deep-link support for ?product=slug&size=6ml
+      // Deep-link support for ?product=slug&size=6ml or ?track=ORDER_CODE
       const params = new URLSearchParams(window.location.search);
       const slugParam = params.get('product');
       const sizeParam = params.get('size') || undefined;
@@ -188,6 +193,9 @@ export default function App() {
           setInitialDetailSize(sizeParam);
           setSelectedProduct(match);
         }
+      }
+      if (params.get('track')) {
+        setShowTracker(true);
       }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Unable to load storefront.');
@@ -199,6 +207,54 @@ export default function App() {
   useEffect(() => {
     fetchStorefront();
   }, [fetchStorefront]);
+
+  // Dynamic SEO title, description & Product JSON-LD structured data
+  useEffect(() => {
+    const defaultTitle = `${settings.shopName} — Artisanal Arabic Attars & Perfume Oils`;
+    const defaultDesc = settings.heroSubheadline || settings.tagline;
+    const descEl = document.querySelector('meta[name="description"]');
+    const scriptId = 'product-jsonld-seo';
+    document.getElementById(scriptId)?.remove();
+
+    if (selectedProduct) {
+      const minPrice = selectedProduct.variants[0]?.price ?? 0;
+      document.title = `${selectedProduct.name} | ${settings.shopName}`;
+      descEl?.setAttribute('content', selectedProduct.description.slice(0, 155));
+
+      const schema = {
+        '@context': 'https://schema.org',
+        '@type': 'Product',
+        name: selectedProduct.name,
+        description: selectedProduct.description,
+        image: selectedProduct.images.map((im) =>
+          im.url.startsWith('http') ? im.url : `${window.location.origin}${im.url}`,
+        ),
+        brand: { '@type': 'Brand', name: settings.shopName },
+        offers: {
+          '@type': 'AggregateOffer',
+          priceCurrency: 'INR',
+          lowPrice: minPrice,
+          highPrice: selectedProduct.variants[selectedProduct.variants.length - 1]?.price ?? minPrice,
+          offerCount: selectedProduct.variants.length,
+          availability: selectedProduct.variants.some((v) => v.stockQuantity > 0)
+            ? 'https://schema.org/InStock'
+            : 'https://schema.org/OutOfStock',
+        },
+      };
+      const script = document.createElement('script');
+      script.id = scriptId;
+      script.type = 'application/ld+json';
+      script.text = JSON.stringify(schema);
+      document.head.appendChild(script);
+    } else {
+      document.title = defaultTitle;
+      descEl?.setAttribute('content', defaultDesc.slice(0, 155));
+    }
+
+    return () => {
+      document.getElementById(scriptId)?.remove();
+    };
+  }, [selectedProduct, settings.shopName, settings.heroSubheadline, settings.tagline]);
 
   useEffect(() => {
     return () => {
@@ -370,7 +426,7 @@ export default function App() {
       setQuestionAuthor('');
       setQuestionTitle('');
       setQuestionBody('');
-      setQuestionFeedback('Your fragrance question has been posted.');
+      setQuestionFeedback('Your question has been submitted and will appear once approved by our team.');
       fetchStorefront();
     } catch {
       setQuestionFeedback('Could not post right now. Please try again.');
@@ -959,6 +1015,36 @@ export default function App() {
                 Shopkeeper Studio Login
               </button>
             </div>
+            <div className="pt-2 border-t border-white/10 space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setActivePolicy('shipping')}
+                className="block text-[#F9F6F0]/65 hover:text-white cursor-pointer"
+              >
+                Shipping & Delivery Policy
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePolicy('refund')}
+                className="block text-[#F9F6F0]/65 hover:text-white cursor-pointer"
+              >
+                Refund & Cancellation Policy
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePolicy('privacy')}
+                className="block text-[#F9F6F0]/65 hover:text-white cursor-pointer"
+              >
+                Privacy Policy
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePolicy('terms')}
+                className="block text-[#F9F6F0]/65 hover:text-white cursor-pointer"
+              >
+                Terms of Service
+              </button>
+            </div>
           </div>
 
           <form onSubmit={handleNewsletter} className="md:col-span-4 space-y-2.5">
@@ -1103,6 +1189,15 @@ export default function App() {
               setCart([]);
               fetchStorefront();
             }}
+          />
+        )}
+
+        {activePolicy && (
+          <PolicyModal
+            policy={activePolicy}
+            settings={settings}
+            onSelectPolicy={setActivePolicy}
+            onClose={() => setActivePolicy(null)}
           />
         )}
       </Suspense>

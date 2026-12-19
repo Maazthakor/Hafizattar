@@ -137,8 +137,23 @@ export const coupons = pgTable('coupons', {
   discountValue: integer('discount_value').notNull(),
   minOrderAmount: integer('min_order_amount').notNull().default(0),
   maxDiscount: integer('max_discount').notNull().default(5000),
+  usageLimit: integer('usage_limit'),
+  usedCount: integer('used_count').notNull().default(0),
+  expiresAt: timestamp('expires_at'),
+  onePerPhone: boolean('one_per_phone').notNull().default(false),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const abandonedCarts = pgTable('abandoned_carts', {
+  id: serial('id').primaryKey(),
+  customerName: text('customer_name').notNull().default(''),
+  customerPhone: text('customer_phone').notNull(),
+  itemsSummary: text('items_summary').notNull().default(''),
+  subtotal: integer('subtotal').notNull().default(0),
+  status: text('status').notNull().default('open'), // open | recovered | dismissed
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
 export const reviews = pgTable('reviews', {
@@ -149,7 +164,7 @@ export const reviews = pgTable('reviews', {
   authorName: text('author_name').notNull(),
   rating: integer('rating').notNull().default(5),
   comment: text('comment').notNull(),
-  isApproved: boolean('is_approved').notNull().default(true),
+  isApproved: boolean('is_approved').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -160,7 +175,7 @@ export const communityPosts = pgTable('community_posts', {
   postType: text('post_type').notNull().default('announcement'), // announcement | offer | question | review
   authorName: text('author_name').notNull().default('Al-Hafiz Perfume Atelier'),
   isAdminPost: boolean('is_admin_post').notNull().default(false),
-  isApproved: boolean('is_approved').notNull().default(true),
+  isApproved: boolean('is_approved').notNull().default(false),
   replyText: text('reply_text').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -186,10 +201,10 @@ export const shopSettings = pgTable('shop_settings', {
   heroHeadline: text('hero_headline').notNull().default('Pure Aged Oud & Botanical Attars, Distilled Without Compromise'),
   heroSubheadline: text('hero_subheadline').notNull().default('Small-batch alcohol-free perfume oils matured in copper degs and sandalwood vessels. Delivered across India with one-minute guest checkout.'),
   promoBannerText: text('promo_banner_text').notNull().default('Use code HAFIZ10 for 10% off your first flacon'),
-  upiId: text('upi_id').notNull().default('alhafizperfume@okicici'),
+  upiId: text('upi_id').notNull().default(''),
   razorpayEnabled: boolean('razorpay_enabled').notNull().default(true),
   codEnabled: boolean('cod_enabled').notNull().default(false),
-  newsletterSubscribersCount: integer('newsletter_subscribers_count').notNull().default(428),
+  newsletterSubscribersCount: integer('newsletter_subscribers_count').notNull().default(0),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 

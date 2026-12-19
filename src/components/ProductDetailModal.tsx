@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Check, MessageCircle, Share2, ShoppingBag, Star, X } from 'lucide-react';
+import { Check, MessageCircle, Share2, ShoppingBag, Star, Truck, X } from 'lucide-react';
 import { formatINR } from '../lib/imageUtils';
+import { estimateDeliveryByPincode, type PincodeEstimate } from '../lib/storeLogic';
 import type { ProductDTO, ProductVariantDTO } from '../types/store';
 
 interface ProductDetailModalProps {
@@ -38,6 +39,9 @@ export function ProductDetailModal({
   });
   const [quantity, setQuantity] = useState(1);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [pincodeInput, setPincodeInput] = useState('');
+  const [pincodeResult, setPincodeResult] = useState<PincodeEstimate | null>(null);
+  const [pincodeError, setPincodeError] = useState('');
 
   useEffect(() => {
     setActiveImgIndex(0);
@@ -121,7 +125,7 @@ export function ProductDetailModal({
       }
       setAuthorName('');
       setComment('');
-      setReviewMsg('Thank you — your review is now published.');
+      setReviewMsg('Thank you — your review has been submitted and will appear after approval.');
       onReviewSubmitted();
     } catch (err) {
       setReviewMsg(err instanceof Error ? err.message : 'Unable to submit review.');
@@ -351,6 +355,52 @@ export function ProductDetailModal({
                 {copiedLink ? <Check className="w-3.5 h-3.5 text-[#0B3B2B]" /> : <Share2 className="w-3.5 h-3.5" />}
                 <span>{copiedLink ? 'Link Copied' : 'Quick Copy Link'}</span>
               </button>
+            </div>
+
+            {/* Pincode Delivery Estimator */}
+            <div className="mt-4 pt-4 border-t border-[#141715]/10">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#141715]/75">
+                  <Truck className="w-3.5 h-3.5 text-[#0B3B2B]" />
+                  <span>Check Delivery:</span>
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pincodeInput}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    setPincodeInput(digits);
+                    setPincodeError('');
+                    if (digits.length < 6) setPincodeResult(null);
+                  }}
+                  placeholder="Enter 6-digit pincode"
+                  className="w-36 px-3 py-1.5 text-xs rounded-lg border border-[#141715]/15 bg-[#FFFFFF] tabular-nums focus:outline-none focus:border-[#0B3B2B]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = estimateDeliveryByPincode(pincodeInput);
+                    if (!res) {
+                      setPincodeResult(null);
+                      setPincodeError('Enter a valid 6-digit Indian pincode.');
+                    } else {
+                      setPincodeError('');
+                      setPincodeResult(res);
+                    }
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#141715] text-[#F9F6F0] hover:bg-[#0B3B2B] cursor-pointer"
+                >
+                  Check
+                </button>
+              </div>
+              {pincodeError && <p className="mt-1.5 text-[11px] text-[#991B1B]">{pincodeError}</p>}
+              {pincodeResult && (
+                <p className="mt-1.5 text-xs text-[#0B3B2B]">
+                  Estimated delivery: <strong>{pincodeResult.estimatedDateRange}</strong> ({pincodeResult.estimatedDays} · {pincodeResult.region}).
+                </p>
+              )}
             </div>
 
             {/* Frequently Bought Together / Related Attars */}

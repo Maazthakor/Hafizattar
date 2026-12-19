@@ -66,7 +66,22 @@ export interface CouponDTO {
   discountValue: number;
   minOrderAmount: number;
   maxDiscount: number;
+  usageLimit?: number | null;
+  usedCount?: number;
+  expiresAt?: string | null;
+  onePerPhone?: boolean;
   isActive: boolean;
+}
+
+export interface AbandonedCartDTO {
+  id: number;
+  customerName: string;
+  customerPhone: string;
+  itemsSummary: string;
+  subtotal: number;
+  status: 'open' | 'recovered' | 'dismissed';
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CommunityPostDTO {

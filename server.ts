@@ -4,9 +4,10 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type Request, type Response } from 'express';
 import Razorpay from 'razorpay';
-import { asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
+  abandonedCarts,
   adminUsers,
   categories,
   communityPosts,
@@ -24,7 +25,13 @@ import {
   shopSettings,
 } from './src/db/schema.ts';
 import { ensureSeeded } from './src/db/seed.ts';
-import { suggestAttarFromPhotoAndNotes, transcribeShopkeeperVoice } from './src/lib/gemini.ts';
+import {
+  draftCommunityReply,
+  suggestAttarFromPhotoAndNotes,
+  transcribeShopkeeperVoice,
+  translateProductCopy,
+} from './src/lib/gemini.ts';
+import { calculateOrderTotals, evaluateCouponDiscount } from './src/lib/storeLogic.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 
 dotenv.config();
@@ -55,6 +62,11 @@ function slugify(input: string): string {
 const EPHEMERAL_PAYMENT_SECRET = crypto.randomBytes(32).toString('hex');
 function getPaymentSigningSecret(): string {
   return process.env.PAYMENT_SIGNING_SECRET || process.env.RAZORPAY_KEY_SECRET || EPHEMERAL_PAYMENT_SECRET;
+}
+if (process.env.NODE_ENV === 'production' && !process.env.PAYMENT_SIGNING_SECRET && !process.env.RAZORPAY_KEY_SECRET) {
+  console.warn(
+    'Warning: PAYMENT_SIGNING_SECRET is not set. Checkout payment tokens will reset on every server restart.',
+  );
 }
 
 function signPaymentToken(orderCode: string, totalAmount: number): string {
@@ -161,8 +173,8 @@ async function resolveAdminUser(req: AuthRequest) {
     return updated;
   }
 
-  const allAdmins = await db.select().from(adminUsers);
-  if (email === OWNER_EMAIL || allAdmins.length === 0) {
+  // Only the verified store owner email may auto-bootstrap as Super Admin
+  if (email === OWNER_EMAIL && req.user!.email_verified !== false) {
     const [created] = await db
       .insert(adminUsers)
       .values({
@@ -211,29 +223,106 @@ async function startServer() {
     next();
   });
 
-  // Simple in-memory rate limiting for write endpoints
+  // Per-route in-memory rate limiting with periodic cleanup of expired entries
   const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-  const rateLimit = (maxPerMin: number) => (req: Request, res: Response, next: express.NextFunction) => {
-    const ip = req.ip || 'unknown';
+  const rateSweepTimer = setInterval(() => {
     const now = Date.now();
-    const bucket = rateBuckets.get(ip);
-    if (!bucket || bucket.resetAt < now) {
-      rateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+    for (const [key, entry] of rateBuckets.entries()) {
+      if (entry.resetAt < now) rateBuckets.delete(key);
+    }
+  }, 5 * 60_000);
+  rateSweepTimer.unref();
+
+  const rateLimit =
+    (bucketName: string, maxPerMin: number) =>
+    (req: Request, res: Response, next: express.NextFunction) => {
+      const ip = req.ip || 'unknown';
+      const key = `${bucketName}:${ip}`;
+      const now = Date.now();
+      const bucket = rateBuckets.get(key);
+      if (!bucket || bucket.resetAt < now) {
+        rateBuckets.set(key, { count: 1, resetAt: now + 60_000 });
+        next();
+        return;
+      }
+      if (bucket.count >= maxPerMin) {
+        res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+        return;
+      }
+      bucket.count += 1;
       next();
-      return;
+    };
+
+  // Helper to restore stock for cancelled or expired orders inside a transaction
+  async function restoreOrderStock(
+    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    orderId: number,
+    reason: string,
+  ) {
+    const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, orderId));
+    for (const item of items) {
+      if (!item.variantId) continue;
+      const [restored] = await tx
+        .update(productVariants)
+        .set({ stockQuantity: sql`${productVariants.stockQuantity} + ${item.quantity}` })
+        .where(eq(productVariants.id, item.variantId))
+        .returning({ id: productVariants.id, productId: productVariants.productId });
+      if (restored) {
+        await tx.insert(inventoryLogs).values({
+          productId: restored.productId,
+          variantId: restored.id,
+          changeAmount: item.quantity,
+          reason,
+        });
+      }
     }
-    if (bucket.count >= maxPerMin) {
-      res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
-      return;
+  }
+
+  // Periodically cancel abandoned unpaid Razorpay checkouts (> 35 min old) and restore reserved stock
+  const releaseAbandonedOrders = async () => {
+    try {
+      const cutoff = new Date(Date.now() - 35 * 60_000);
+      const stale = await db
+        .select({ id: orders.id })
+        .from(orders)
+        .where(
+          and(
+            eq(orders.paymentMethod, 'RAZORPAY'),
+            eq(orders.orderStatus, 'Pending'),
+            inArray(orders.paymentStatus, ['pending', 'failed']),
+            lt(orders.createdAt, cutoff),
+          ),
+        );
+      for (const s of stale) {
+        await db.transaction(async (tx) => {
+          const [cancelled] = await tx
+            .update(orders)
+            .set({ orderStatus: 'Cancelled', paymentStatus: 'failed', updatedAt: new Date() })
+            .where(
+              and(
+                eq(orders.id, s.id),
+                eq(orders.orderStatus, 'Pending'),
+                inArray(orders.paymentStatus, ['pending', 'failed']),
+              ),
+            )
+            .returning({ id: orders.id });
+          if (cancelled) {
+            await tx.update(payments).set({ status: 'failed' }).where(eq(payments.orderId, cancelled.id));
+            await restoreOrderStock(tx, cancelled.id, 'Expired unpaid Razorpay checkout — stock restored');
+          }
+        });
+      }
+    } catch (err) {
+      console.error('Abandoned order cleanup error:', err);
     }
-    bucket.count += 1;
-    next();
   };
+  const cleanupTimer = setInterval(releaseAbandonedOrders, 10 * 60_000);
+  cleanupTimer.unref();
 
   // Razorpay Webhook (must receive raw request body before express.json)
   app.post(
     '/api/payments/razorpay/webhook',
-    rateLimit(300),
+    rateLimit('rzp-webhook', 300),
     express.raw({ type: 'application/json', limit: '1mb' }),
     async (req, res) => {
       try {
@@ -385,7 +474,9 @@ async function startServer() {
   app.get('/sitemap.xml', async (_req, res) => {
     try {
       await ensureSeeded();
-      const base = (process.env.APP_URL || 'https://alhafizperfume.in').replace(/\/$/, '');
+      const escapeXml = (s: string) =>
+        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const base = escapeXml((process.env.APP_URL || 'https://alhafizperfume.in').replace(/\/$/, ''));
       const prods = await db.select({ slug: products.slug, updatedAt: products.updatedAt }).from(products).where(eq(products.isActive, true));
       const urls = [
         `<url><loc>${base}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>`,
@@ -400,9 +491,30 @@ async function startServer() {
     }
   });
 
-  // Public Storefront Bootstrap (parallel DB queries for fast load)
+  // Short-lived in-memory storefront cache (30s TTL, cleared on writes)
+  let storefrontCache: { payload: Record<string, unknown>; expiresAt: number } | null = null;
+  const invalidateStorefrontCache = () => {
+    storefrontCache = null;
+  };
+  app.use('/api/admin', (req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.on('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) invalidateStorefrontCache();
+      });
+    }
+    next();
+  });
+
+  // Public Storefront Bootstrap (parallel DB queries + 30s cache for fast load)
   app.get('/api/storefront', async (_req, res) => {
     try {
+      const now = Date.now();
+      if (storefrontCache && storefrontCache.expiresAt > now) {
+        res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+        res.json(storefrontCache.payload);
+        return;
+      }
+
       await ensureSeeded();
       const [settingsRows, allCats, activeCoupons, posts] = await Promise.all([
         db.select().from(shopSettings).limit(1),
@@ -416,54 +528,115 @@ async function startServer() {
       ]);
       const hydratedProducts = await getHydratedProducts(false, allCats);
 
-      res.setHeader('Cache-Control', 'no-cache');
-      res.json({
+      const payload = {
         settings: settingsRows[0],
         categories: allCats,
         products: hydratedProducts,
         coupons: activeCoupons,
         communityPosts: posts.map((p) => ({ ...p, createdAt: p.createdAt.toISOString() })),
         razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
-      });
+      };
+      storefrontCache = { payload, expiresAt: now + 30_000 };
+
+      res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+      res.json(payload);
     } catch (error) {
       console.error('Failed to load storefront:', error);
       res.status(500).json({ error: 'Unable to load storefront catalog. Please refresh.' });
     }
   });
 
-  // Validate Coupon
-  app.post('/api/coupons/validate', rateLimit(30), async (req, res) => {
+  // Early Abandoned-Cart Capture (for WhatsApp recovery of incomplete checkouts)
+  app.post('/api/cart/capture', rateLimit('cart-capture', 20), async (req, res) => {
+    try {
+      const rawPhone = String(req.body?.customerPhone ?? '').replace(/\D/g, '');
+      if (rawPhone.length < 10 || rawPhone.length > 15) {
+        res.status(400).json({ error: 'Valid mobile number required.' });
+        return;
+      }
+      const customerName = String(req.body?.customerName ?? '').trim().slice(0, 80);
+      const itemsSummary = String(req.body?.itemsSummary ?? '').trim().slice(0, 500);
+      const subtotal = Math.max(0, Math.round(Number(req.body?.subtotal) || 0));
+      if (!itemsSummary || subtotal <= 0) {
+        res.status(400).json({ error: 'Cart summary required.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(abandonedCarts)
+        .where(and(eq(abandonedCarts.customerPhone, rawPhone), eq(abandonedCarts.status, 'open')))
+        .limit(1);
+
+      if (existing) {
+        await db
+          .update(abandonedCarts)
+          .set({
+            customerName: customerName || existing.customerName,
+            itemsSummary,
+            subtotal,
+            updatedAt: new Date(),
+          })
+          .where(eq(abandonedCarts.id, existing.id));
+      } else {
+        await db.insert(abandonedCarts).values({
+          customerName,
+          customerPhone: rawPhone,
+          itemsSummary,
+          subtotal,
+          status: 'open',
+        });
+      }
+
+      res.json({ captured: true });
+    } catch (error) {
+      console.error('Cart capture error:', error);
+      res.status(500).json({ error: 'Unable to save cart.' });
+    }
+  });
+
+  // Validate Coupon (checks active state, expiry, usage cap, min order, and optional one-per-phone)
+  app.post('/api/coupons/validate', rateLimit('coupons-validate', 30), async (req, res) => {
     try {
       const code = String(req.body?.code ?? '').trim().toUpperCase();
       const subtotal = Math.max(0, Number(req.body?.subtotal ?? 0));
+      const phoneDigits = String(req.body?.customerPhone ?? '').replace(/\D/g, '').slice(-10);
       if (!code) {
         res.status(400).json({ error: 'Please enter a coupon code.' });
         return;
       }
 
       const [coupon] = await db.select().from(coupons).where(eq(coupons.code, code));
-      if (!coupon || !coupon.isActive) {
+      if (!coupon) {
         res.status(404).json({ error: 'This coupon code is invalid or inactive.' });
         return;
       }
 
-      if (subtotal < coupon.minOrderAmount) {
-        res.status(400).json({
-          error: `Minimum order of ₹${coupon.minOrderAmount} required for ${coupon.code}.`,
-        });
+      const check = evaluateCouponDiscount(coupon, subtotal);
+      if (!check.valid) {
+        res.status(400).json({ error: check.error });
         return;
       }
 
-      const rawDiscount =
-        coupon.discountType === 'percent'
-          ? Math.round((subtotal * coupon.discountValue) / 100)
-          : coupon.discountValue;
-      const discountAmount = Math.min(rawDiscount, coupon.maxDiscount, subtotal);
+      if (coupon.onePerPhone && phoneDigits.length === 10) {
+        const prior = await db
+          .select({ id: orders.id, customerPhone: orders.customerPhone })
+          .from(orders)
+          .where(eq(orders.couponCode, coupon.code));
+        const usedByPhone = prior.some(
+          (o) =>
+            o.customerPhone.replace(/\D/g, '').slice(-10) === phoneDigits,
+        );
+        if (usedByPhone) {
+          res.status(400).json({ error: `Coupon ${coupon.code} can only be used once per mobile number.` });
+          return;
+        }
+      }
 
       res.json({
         valid: true,
         code: coupon.code,
-        discountAmount,
+        discountAmount: check.discountAmount,
         description: coupon.description,
       });
     } catch (error) {
@@ -473,7 +646,7 @@ async function startServer() {
   });
 
   // Guest Checkout (Server-side pricing & atomic stock decrement)
-  app.post('/api/orders', rateLimit(20), async (req, res) => {
+  app.post('/api/orders', rateLimit('orders-create', 20), async (req, res) => {
     try {
       await ensureSeeded();
       const body = req.body ?? {};
@@ -541,6 +714,10 @@ async function startServer() {
         res.status(400).json({ error: 'Razorpay online checkout is currently disabled. Please select UPI Direct.' });
         return;
       }
+      if (paymentMethod === 'UPI' && !String(settingsRow?.upiId ?? '').trim()) {
+        res.status(400).json({ error: 'UPI Direct is temporarily unavailable because the store UPI ID has not been configured yet. Please use Razorpay Online.' });
+        return;
+      }
 
       const createdOrder = await db.transaction(async (tx) => {
         let subtotal = 0;
@@ -555,16 +732,27 @@ async function startServer() {
         }> = [];
 
         for (const [variantId, quantity] of requestedByVariant.entries()) {
-          const [variant] = await tx.select().from(productVariants).where(eq(productVariants.id, variantId));
+          const [variant] = await tx
+            .select()
+            .from(productVariants)
+            .where(eq(productVariants.id, variantId));
           if (!variant) {
             throw new Error('One of the selected sizes is no longer available.');
-          }
-          if (variant.stockQuantity < quantity) {
-            throw new Error(`Insufficient stock for ${variant.sizeLabel}. Only ${variant.stockQuantity} left.`);
           }
           const [prod] = await tx.select().from(products).where(eq(products.id, variant.productId));
           if (!prod || !prod.isActive) {
             throw new Error('A product in your bag is currently unavailable.');
+          }
+
+          // Atomic conditional decrement prevents concurrent overselling
+          const [decremented] = await tx
+            .update(productVariants)
+            .set({ stockQuantity: sql`${productVariants.stockQuantity} - ${quantity}` })
+            .where(and(eq(productVariants.id, variantId), gte(productVariants.stockQuantity, quantity)))
+            .returning({ id: productVariants.id });
+
+          if (!decremented) {
+            throw new Error(`Insufficient stock for ${prod.name} (${variant.sizeLabel}). Only ${variant.stockQuantity} left.`);
           }
 
           const lineTotal = variant.price * quantity;
@@ -579,11 +767,6 @@ async function startServer() {
             lineTotal,
           });
 
-          await tx
-            .update(productVariants)
-            .set({ stockQuantity: variant.stockQuantity - quantity })
-            .where(eq(productVariants.id, variant.id));
-
           await tx.insert(inventoryLogs).values({
             productId: prod.id,
             variantId: variant.id,
@@ -596,21 +779,60 @@ async function startServer() {
         let appliedCouponCode = '';
         if (couponCodeInput) {
           const [coupon] = await tx.select().from(coupons).where(eq(coupons.code, couponCodeInput));
-          if (coupon && coupon.isActive && subtotal >= coupon.minOrderAmount) {
-            const rawDisc =
-              coupon.discountType === 'percent'
-                ? Math.round((subtotal * coupon.discountValue) / 100)
-                : coupon.discountValue;
-            discountAmount = Math.min(rawDisc, coupon.maxDiscount, subtotal);
-            appliedCouponCode = coupon.code;
+          if (coupon) {
+            const evalRes = evaluateCouponDiscount(coupon, subtotal);
+            let allowed = evalRes.valid;
+            if (allowed && coupon.onePerPhone) {
+              const last10 = customerPhone.replace(/\D/g, '').slice(-10);
+              const prior = await tx
+                .select({ customerPhone: orders.customerPhone, orderStatus: orders.orderStatus })
+                .from(orders)
+                .where(eq(orders.couponCode, coupon.code));
+              if (
+                prior.some(
+                  (o) =>
+                    o.orderStatus !== 'Cancelled' &&
+                    o.customerPhone.replace(/\D/g, '').slice(-10) === last10,
+                )
+              ) {
+                allowed = false;
+              }
+            }
+            if (allowed && evalRes.valid) {
+              const [bumped] = await tx
+                .update(coupons)
+                .set({ usedCount: sql`${coupons.usedCount} + 1` })
+                .where(
+                  coupon.usageLimit && coupon.usageLimit > 0
+                    ? and(eq(coupons.id, coupon.id), lt(coupons.usedCount, coupon.usageLimit))
+                    : eq(coupons.id, coupon.id),
+                )
+                .returning({ id: coupons.id });
+              if (bumped) {
+                discountAmount = evalRes.discountAmount;
+                appliedCouponCode = coupon.code;
+              }
+            }
           }
         }
 
-        const freeThreshold = settingsRow?.freeDeliveryThreshold ?? 0;
-        const stdCharge = settingsRow?.standardDeliveryCharge ?? 80;
-        const afterDiscount = Math.max(0, subtotal - discountAmount);
-        const deliveryCharge = freeThreshold > 0 && afterDiscount >= freeThreshold ? 0 : stdCharge;
-        const totalAmount = afterDiscount + deliveryCharge;
+        const totals = calculateOrderTotals({
+          subtotal,
+          discountAmount,
+          freeDeliveryThreshold: settingsRow?.freeDeliveryThreshold ?? 0,
+          standardDeliveryCharge: settingsRow?.standardDeliveryCharge ?? 80,
+        });
+        const deliveryCharge = totals.deliveryCharge;
+        const totalAmount = totals.totalAmount;
+
+        // Mark any open abandoned cart for this mobile number as recovered
+        const normalizedPhone = customerPhone.replace(/\D/g, '');
+        if (normalizedPhone.length >= 10) {
+          await tx
+            .update(abandonedCarts)
+            .set({ status: 'recovered', updatedAt: new Date() })
+            .where(and(eq(abandonedCarts.customerPhone, normalizedPhone), eq(abandonedCarts.status, 'open')));
+        }
 
         const existingCust = await tx.select().from(customers).where(eq(customers.phone, customerPhone));
         let customerId: number;
@@ -697,6 +919,7 @@ async function startServer() {
         };
       });
 
+      invalidateStorefrontCache();
       const paymentToken = signPaymentToken(createdOrder.orderCode, createdOrder.totalAmount);
       res.status(201).json({ order: createdOrder, paymentToken });
     } catch (error) {
@@ -707,7 +930,7 @@ async function startServer() {
   });
 
   // Razorpay Create Order (Server-side only, authorized via signed paymentToken)
-  app.post('/api/payments/razorpay/create-order', rateLimit(15), async (req, res) => {
+  app.post('/api/payments/razorpay/create-order', rateLimit('rzp-create', 15), async (req, res) => {
     try {
       const orderCode = String(req.body?.orderCode ?? '').trim();
       const paymentToken = String(req.body?.paymentToken ?? '').trim();
@@ -816,7 +1039,7 @@ async function startServer() {
   });
 
   // Razorpay Verify Signature + Order Binding + Server Payment Fetch
-  app.post('/api/payments/razorpay/verify', rateLimit(15), async (req, res) => {
+  app.post('/api/payments/razorpay/verify', rateLimit('rzp-verify', 15), async (req, res) => {
     try {
       const orderCode = String(req.body?.orderCode ?? '').trim();
       const paymentToken = String(req.body?.paymentToken ?? '').trim();
@@ -946,7 +1169,7 @@ async function startServer() {
   });
 
   // Lookup Order Status by Order Code & Phone (Rate-limited & PII-minimized)
-  app.get('/api/orders/track', rateLimit(20), async (req, res) => {
+  app.get('/api/orders/track', rateLimit('orders-track', 20), async (req, res) => {
     try {
       const code = String(req.query.code ?? '').trim().toUpperCase();
       const phone = String(req.query.phone ?? '').replace(/\D/g, '');
@@ -987,8 +1210,8 @@ async function startServer() {
     }
   });
 
-  // Customer Submit Product Review
-  app.post('/api/reviews', rateLimit(15), async (req, res) => {
+  // Customer Submit Product Review (queued for shopkeeper moderation)
+  app.post('/api/reviews', rateLimit('reviews-create', 10), async (req, res) => {
     try {
       const productId = Number(req.body?.productId);
       const authorName = String(req.body?.authorName ?? '').trim().slice(0, 80);
@@ -1000,12 +1223,20 @@ async function startServer() {
         return;
       }
 
+      const [prod] = await db.select({ id: products.id }).from(products).where(eq(products.id, productId));
+      if (!prod) {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+
       const [created] = await db
         .insert(reviews)
-        .values({ productId, authorName, rating, comment, isApproved: true })
+        .values({ productId, authorName, rating, comment, isApproved: false })
         .returning();
 
       res.status(201).json({
+        pendingApproval: true,
+        message: 'Thank you — your review has been submitted and will appear after approval.',
         review: { ...created, createdAt: created.createdAt.toISOString() },
       });
     } catch (error) {
@@ -1014,8 +1245,8 @@ async function startServer() {
     }
   });
 
-  // Customer Post Question in Community
-  app.post('/api/community', rateLimit(15), async (req, res) => {
+  // Customer Post Question in Community (queued for shopkeeper moderation)
+  app.post('/api/community', rateLimit('community-create', 10), async (req, res) => {
     try {
       const title = String(req.body?.title ?? '').trim().slice(0, 140);
       const body = String(req.body?.body ?? '').trim().slice(0, 800);
@@ -1034,12 +1265,14 @@ async function startServer() {
           postType: 'question',
           authorName,
           isAdminPost: false,
-          isApproved: true,
+          isApproved: false,
           replyText: '',
         })
         .returning();
 
       res.status(201).json({
+        pendingApproval: true,
+        message: 'Your question has been submitted and will appear once approved by our team.',
         post: { ...created, createdAt: created.createdAt.toISOString() },
       });
     } catch (error) {
@@ -1048,25 +1281,28 @@ async function startServer() {
     }
   });
 
-  // Newsletter Signup
-  app.post('/api/newsletter', rateLimit(20), async (req, res) => {
+  // Newsletter Signup (increments count only for newly inserted unique emails)
+  app.post('/api/newsletter', rateLimit('newsletter-signup', 15), async (req, res) => {
     try {
-      const email = String(req.body?.email ?? '').trim().toLowerCase();
-      if (!email || !email.includes('@')) {
+      const email = String(req.body?.email ?? '').trim().toLowerCase().slice(0, 160);
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         res.status(400).json({ error: 'Please enter a valid email address.' });
         return;
       }
 
-      await db
+      const inserted = await db
         .insert(newsletterSubscribers)
         .values({ email })
-        .onConflictDoNothing({ target: newsletterSubscribers.email });
+        .onConflictDoNothing({ target: newsletterSubscribers.email })
+        .returning({ id: newsletterSubscribers.id });
 
-      await db
-        .update(shopSettings)
-        .set({ newsletterSubscribersCount: sql`${shopSettings.newsletterSubscribersCount} + 1` });
+      if (inserted.length > 0) {
+        await db
+          .update(shopSettings)
+          .set({ newsletterSubscribersCount: sql`${shopSettings.newsletterSubscribersCount} + 1` });
+      }
 
-      res.json({ subscribed: true });
+      res.json({ subscribed: true, alreadySubscribed: inserted.length === 0 });
     } catch (error) {
       console.error('Newsletter error:', error);
       res.status(500).json({ error: 'Unable to subscribe right now.' });
@@ -1079,17 +1315,34 @@ async function startServer() {
     try {
       await ensureSeeded();
       const adminUser = (req as AuthRequest & { adminUser?: typeof adminUsers.$inferSelect }).adminUser;
-      const [settingsRow] = await db.select().from(shopSettings).limit(1);
-      const allCats = await db.select().from(categories).orderBy(asc(categories.displayOrder), asc(categories.id));
-      const allProducts = await getHydratedProducts(true);
-      const allOrders = await db.select().from(orders).orderBy(desc(orders.createdAt));
-      const allOrderItems = await db.select().from(orderItems);
-      const allCoupons = await db.select().from(coupons).orderBy(desc(coupons.id));
-      const allReviews = await db.select().from(reviews).orderBy(desc(reviews.createdAt));
-      const allPosts = await db.select().from(communityPosts).orderBy(desc(communityPosts.createdAt));
-      const allCustomers = await db.select().from(customers).orderBy(desc(customers.totalSpent));
-      const allAdmins = await db.select().from(adminUsers).orderBy(asc(adminUsers.id));
-      const allPayments = await db.select().from(payments).orderBy(desc(payments.createdAt));
+      const [
+        settingsRows,
+        allCats,
+        allProducts,
+        allOrders,
+        allOrderItems,
+        allCoupons,
+        allReviews,
+        allPosts,
+        allCustomers,
+        allAdmins,
+        allPayments,
+        allAbandonedCarts,
+      ] = await Promise.all([
+        db.select().from(shopSettings).limit(1),
+        db.select().from(categories).orderBy(asc(categories.displayOrder), asc(categories.id)),
+        getHydratedProducts(true),
+        db.select().from(orders).orderBy(desc(orders.createdAt)),
+        db.select().from(orderItems),
+        db.select().from(coupons).orderBy(desc(coupons.id)),
+        db.select().from(reviews).orderBy(desc(reviews.createdAt)),
+        db.select().from(communityPosts).orderBy(desc(communityPosts.createdAt)),
+        db.select().from(customers).orderBy(desc(customers.totalSpent)),
+        db.select().from(adminUsers).orderBy(asc(adminUsers.id)),
+        db.select().from(payments).orderBy(desc(payments.createdAt)),
+        db.select().from(abandonedCarts).orderBy(desc(abandonedCarts.updatedAt)).limit(100),
+      ]);
+      const settingsRow = settingsRows[0];
 
       const hydratedOrders = allOrders.map((o) => ({
         ...o,
@@ -1103,16 +1356,40 @@ async function startServer() {
         categories: allCats,
         products: allProducts,
         orders: hydratedOrders,
-        coupons: allCoupons,
+        coupons: allCoupons.map((c) => ({
+          ...c,
+          expiresAt: c.expiresAt ? c.expiresAt.toISOString() : null,
+        })),
         reviews: allReviews.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() })),
         communityPosts: allPosts.map((p) => ({ ...p, createdAt: p.createdAt.toISOString() })),
         customers: allCustomers.map((c) => ({ ...c, createdAt: c.createdAt.toISOString() })),
         adminUsers: allAdmins.map((a) => ({ ...a, createdAt: a.createdAt.toISOString() })),
         payments: allPayments.map((p) => ({ ...p, createdAt: p.createdAt.toISOString() })),
+        abandonedCarts: allAbandonedCarts.map((c) => ({
+          ...c,
+          createdAt: c.createdAt.toISOString(),
+          updatedAt: c.updatedAt.toISOString(),
+        })),
       });
     } catch (error) {
       console.error('Admin dashboard error:', error);
       res.status(500).json({ error: 'Unable to load shopkeeper dashboard.' });
+    }
+  });
+
+  // Update abandoned cart status (dismiss / recover)
+  app.patch('/api/admin/abandoned-carts/:id', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const status = req.body?.status === 'recovered' ? 'recovered' : 'dismissed';
+      await db
+        .update(abandonedCarts)
+        .set({ status, updatedAt: new Date() })
+        .where(eq(abandonedCarts.id, id));
+      res.json({ updated: true });
+    } catch (error) {
+      console.error('Update abandoned cart error:', error);
+      res.status(500).json({ error: 'Unable to update cart record.' });
     }
   });
 
@@ -1151,6 +1428,48 @@ async function startServer() {
     } catch (error) {
       console.error('AI product suggestion failed:', error);
       const message = error instanceof Error ? error.message : 'AI suggestion failed.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // AI Community Reply Draft
+  app.post('/api/ai/draft-community-reply', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const title = String(req.body?.title ?? '').trim().slice(0, 160);
+      const body = String(req.body?.body ?? '').trim().slice(0, 800);
+      if (!title && !body) {
+        res.status(400).json({ error: 'Question details are required.' });
+        return;
+      }
+      const [settingsRow] = await db.select().from(shopSettings).limit(1);
+      const draft = await draftCommunityReply({
+        title,
+        body,
+        shopName: settingsRow?.shopName,
+      });
+      res.json({ draft });
+    } catch (error) {
+      console.error('AI reply draft failed:', error);
+      const message = error instanceof Error ? error.message : 'Unable to draft reply.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  // AI Multilingual Description Generator (English / Hindi / Gujarati)
+  app.post('/api/ai/translate-description', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const name = String(req.body?.name ?? '').trim().slice(0, 120);
+      const description = String(req.body?.description ?? '').trim().slice(0, 800);
+      const notes = String(req.body?.notes ?? '').trim().slice(0, 300);
+      if (!name || !description) {
+        res.status(400).json({ error: 'Product name and description are required.' });
+        return;
+      }
+      const copy = await translateProductCopy({ name, description, notes });
+      res.json({ copy });
+    } catch (error) {
+      console.error('AI multilingual copy failed:', error);
+      const message = error instanceof Error ? error.message : 'Unable to generate translations.';
       res.status(500).json({ error: message });
     }
   });
@@ -1494,7 +1813,7 @@ async function startServer() {
     }
   });
 
-  // Order Status & Payment Status Management
+  // Order Status & Payment Status Management (restores/re-reserves stock atomically on cancel/reopen)
   app.patch('/api/admin/orders/:id/status', requireAuth, requireAdmin, async (req, res) => {
     try {
       const id = Number(req.params.id);
@@ -1506,23 +1825,71 @@ async function startServer() {
         return;
       }
 
-      const updates: Record<string, unknown> = { updatedAt: new Date() };
-      if (orderStatus) updates.orderStatus = orderStatus;
-      if (paymentStatus && ['pending', 'paid', 'failed', 'refunded'].includes(paymentStatus)) {
-        updates.paymentStatus = paymentStatus;
-      }
+      const result = await db.transaction(async (tx) => {
+        const [existing] = await tx.select().from(orders).where(eq(orders.id, id));
+        if (!existing) return { notFound: true as const };
 
-      await db.update(orders).set(updates).where(eq(orders.id, id));
-      if (paymentStatus === 'refunded') {
-        await db.update(payments).set({ status: 'refunded' }).where(eq(payments.orderId, id));
-      } else if (paymentStatus === 'paid') {
-        await db.update(payments).set({ status: 'verified', signatureVerified: true }).where(eq(payments.orderId, id));
+        const updates: Record<string, unknown> = { updatedAt: new Date() };
+        if (orderStatus) updates.orderStatus = orderStatus;
+        if (paymentStatus && ['pending', 'paid', 'failed', 'refunded'].includes(paymentStatus)) {
+          updates.paymentStatus = paymentStatus;
+        }
+
+        if (orderStatus === 'Cancelled' && existing.orderStatus !== 'Cancelled') {
+          await restoreOrderStock(tx, id, 'Order cancelled — stock restored');
+        } else if (
+          orderStatus &&
+          orderStatus !== 'Cancelled' &&
+          existing.orderStatus === 'Cancelled'
+        ) {
+          const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, id));
+          for (const item of items) {
+            if (!item.variantId) continue;
+            const [dec] = await tx
+              .update(productVariants)
+              .set({ stockQuantity: sql`${productVariants.stockQuantity} - ${item.quantity}` })
+              .where(
+                and(
+                  eq(productVariants.id, item.variantId),
+                  gte(productVariants.stockQuantity, item.quantity),
+                ),
+              )
+              .returning({ id: productVariants.id, productId: productVariants.productId });
+            if (!dec) {
+              throw new Error(`Insufficient stock to reopen order for ${item.productName} (${item.sizeLabel}).`);
+            }
+            await tx.insert(inventoryLogs).values({
+              productId: dec.productId,
+              variantId: dec.id,
+              changeAmount: -item.quantity,
+              reason: 'Cancelled order reopened',
+            });
+          }
+        }
+
+        await tx.update(orders).set(updates).where(eq(orders.id, id));
+        if (paymentStatus === 'refunded') {
+          await tx.update(payments).set({ status: 'refunded' }).where(eq(payments.orderId, id));
+        } else if (paymentStatus === 'paid') {
+          await tx
+            .update(payments)
+            .set({ status: 'verified', signatureVerified: true })
+            .where(eq(payments.orderId, id));
+        }
+        return { notFound: false as const };
+      });
+
+      if (result.notFound) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
       }
 
       res.json({ updated: true });
     } catch (error) {
       console.error('Update order status error:', error);
-      res.status(500).json({ error: 'Unable to update order.' });
+      const msg = error instanceof Error ? error.message : 'Unable to update order.';
+      const status = msg.startsWith('Insufficient stock') ? 409 : 500;
+      res.status(status).json({ error: msg });
     }
   });
 
@@ -1560,6 +1927,11 @@ async function startServer() {
       const minOrderAmount = Math.max(0, Math.round(Number(req.body?.minOrderAmount) || 0));
       const maxDiscount = Math.max(50, Math.round(Number(req.body?.maxDiscount) || 2000));
       const description = String(req.body?.description ?? '').trim();
+      const usageLimitRaw = Number(req.body?.usageLimit);
+      const usageLimit = Number.isInteger(usageLimitRaw) && usageLimitRaw > 0 ? usageLimitRaw : null;
+      const expiresAtRaw = String(req.body?.expiresAt ?? '').trim();
+      const expiresAt = expiresAtRaw ? new Date(`${expiresAtRaw}T23:59:59Z`) : null;
+      const onePerPhone = Boolean(req.body?.onePerPhone);
 
       if (!code) {
         res.status(400).json({ error: 'Coupon code is required.' });
@@ -1568,9 +1940,23 @@ async function startServer() {
 
       const [created] = await db
         .insert(coupons)
-        .values({ code, description, discountType, discountValue, minOrderAmount, maxDiscount, isActive: true })
+        .values({
+          code,
+          description,
+          discountType,
+          discountValue,
+          minOrderAmount,
+          maxDiscount,
+          usageLimit,
+          expiresAt: expiresAt && Number.isFinite(expiresAt.getTime()) ? expiresAt : null,
+          onePerPhone,
+          isActive: true,
+        })
         .returning();
-      res.status(201).json({ coupon: created });
+      invalidateStorefrontCache();
+      res.status(201).json({
+        coupon: { ...created, expiresAt: created.expiresAt ? created.expiresAt.toISOString() : null },
+      });
     } catch (error) {
       console.error('Create coupon error:', error);
       res.status(500).json({ error: 'Unable to create coupon. Code may already exist.' });
