@@ -31,6 +31,7 @@ export const products = pgTable('products', {
   topNotes: text('top_notes').notNull().default(''),
   middleNotes: text('middle_notes').notNull().default(''),
   baseNotes: text('base_notes').notNull().default(''),
+  longevity: text('longevity').notNull().default(''),
   discountPercent: integer('discount_percent').notNull().default(0),
   isFeatured: boolean('is_featured').notNull().default(false),
   isBestSeller: boolean('is_best_seller').notNull().default(false),
@@ -202,7 +203,7 @@ export const shopSettings = pgTable('shop_settings', {
   sameStateDeliveryDays: text('same_state_delivery_days').notNull().default('2–4'),
   otherStateDeliveryDays: text('other_state_delivery_days').notNull().default('4–7'),
   freeDeliveryThreshold: integer('free_delivery_threshold').notNull().default(0),
-  standardDeliveryCharge: integer('standard_delivery_charge').notNull().default(80),
+  standardDeliveryCharge: integer('standard_delivery_charge').notNull().default(100),
   // Header & navigation labels
   headerNavCollection: text('header_nav_collection').notNull().default('Collection'),
   headerNavFinder: text('header_nav_finder').notNull().default('Fragrance Finder'),
@@ -211,7 +212,7 @@ export const shopSettings = pgTable('shop_settings', {
   headerNavAdmin: text('header_nav_admin').notNull().default('Shopkeeper'),
   headerBagLabel: text('header_bag_label').notNull().default('Bag'),
   // Hero & promo banner
-  heroEyebrow: text('hero_eyebrow').notNull().default('Mumbai · Surat · Kannauj Heritage Craft'),
+  heroEyebrow: text('hero_eyebrow').notNull().default(''),
   heroHeadline: text('hero_headline').notNull().default('Pure Aged Oud & Botanical Attars, Distilled Without Compromise'),
   heroSubheadline: text('hero_subheadline').notNull().default('Small-batch alcohol-free perfume oils matured in copper degs and sandalwood vessels. Delivered across India with one-minute guest checkout.'),
   heroCtaText: text('hero_cta_text').notNull().default('Explore Collection'),
@@ -227,6 +228,18 @@ export const shopSettings = pgTable('shop_settings', {
   instagramUrl: text('instagram_url').notNull().default(''),
   facebookUrl: text('facebook_url').notNull().default(''),
   youtubeUrl: text('youtube_url').notNull().default(''),
+  // Why Al-Hafiz strip (admin-editable; no hardcoded claims)
+  whyPoint1Title: text('why_point_1_title').notNull().default(''),
+  whyPoint1Body: text('why_point_1_body').notNull().default(''),
+  whyPoint2Title: text('why_point_2_title').notNull().default(''),
+  whyPoint2Body: text('why_point_2_body').notNull().default(''),
+  whyPoint3Title: text('why_point_3_title').notNull().default(''),
+  whyPoint3Body: text('why_point_3_body').notNull().default(''),
+  // About page (admin-editable)
+  aboutTitle: text('about_title').notNull().default(''),
+  aboutBody: text('about_body').notNull().default(''),
+  aboutLocation: text('about_location').notNull().default(''),
+  aboutImageUrl: text('about_image_url').notNull().default(''),
   // Payments
   upiId: text('upi_id').notNull().default(''),
   upiQrImageUrl: text('upi_qr_image_url').notNull().default(''),

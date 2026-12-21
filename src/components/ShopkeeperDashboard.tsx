@@ -17,7 +17,6 @@ import {
   Settings,
   ShoppingBag,
   Sparkles,
-  Tag,
   Trash2,
   Upload,
   Warehouse,
@@ -31,7 +30,6 @@ import type {
   CategoryDTO,
   CommunityPostDTO,
   ConciergeFaqDTO,
-  CouponDTO,
   OrderDTO,
   ProductDTO,
   ReviewDTO,
@@ -51,7 +49,6 @@ type AdminTab =
   | 'categories'
   | 'orders'
   | 'inventory'
-  | 'coupons'
   | 'community'
   | 'faqs'
   | 'reports'
@@ -72,7 +69,6 @@ export function ShopkeeperDashboard({
   const [categories, setCategories] = useState<CategoryDTO[]>([]);
   const [products, setProducts] = useState<ProductDTO[]>([]);
   const [orders, setOrders] = useState<OrderDTO[]>([]);
-  const [coupons, setCoupons] = useState<CouponDTO[]>([]);
   const [reviews, setReviews] = useState<ReviewDTO[]>([]);
   const [communityPosts, setCommunityPosts] = useState<CommunityPostDTO[]>([]);
   const [adminUsers, setAdminUsers] = useState<AdminUserDTO[]>([]);
@@ -107,13 +103,6 @@ export function ShopkeeperDashboard({
   // Quick forms
   const [newCatName, setNewCatName] = useState('');
   const [newCatDesc, setNewCatDesc] = useState('');
-  const [newCouponCode, setNewCouponCode] = useState('');
-  const [newCouponType, setNewCouponType] = useState<'percent' | 'flat'>('percent');
-  const [newCouponValue, setNewCouponValue] = useState('10');
-  const [newCouponMin, setNewCouponMin] = useState('999');
-  const [newCouponLimit, setNewCouponLimit] = useState('');
-  const [newCouponExpiry, setNewCouponExpiry] = useState('');
-  const [newCouponOnePerPhone, setNewCouponOnePerPhone] = useState(false);
 
   const [announceTitle, setAnnounceTitle] = useState('');
   const [announceBody, setAnnounceBody] = useState('');
@@ -153,7 +142,6 @@ export function ShopkeeperDashboard({
       setCategories(data.categories);
       setProducts(data.products);
       setOrders(data.orders);
-      setCoupons(data.coupons);
       setReviews(data.reviews);
       setCommunityPosts(data.communityPosts);
       setAdminUsers(data.adminUsers);
@@ -316,7 +304,7 @@ export function ShopkeeperDashboard({
               Shopkeeper Studio
             </h1>
             <p className="text-sm text-[#141715]/65 mt-2 leading-relaxed">
-              Sign in with the authorized store owner Google account (<span className="font-mono text-xs text-[#141715]">thakormaaz9@gmail.com</span>) to edit header, footer, products, stock, and orders.
+              Sign in with the authorized store owner Google account (<span className="font-mono text-xs text-[#141715]">thakormaaz@gmail.com</span>) to edit header, footer, products, stock, and orders.
             </p>
           </div>
           <button
@@ -338,7 +326,7 @@ export function ShopkeeperDashboard({
     );
   }
 
-  if ((user.email ?? '').trim().toLowerCase() !== 'thakormaaz9@gmail.com') {
+  if ((user.email ?? '').trim().toLowerCase() !== 'thakormaaz@gmail.com') {
     return (
       <div className="min-h-[75vh] flex items-center justify-center p-4">
         <div className="bg-[#FFFFFF] border border-[#991B1B]/25 rounded-2xl max-w-md w-full p-8 text-center space-y-5 shadow-sm">
@@ -346,7 +334,7 @@ export function ShopkeeperDashboard({
             Access Denied
           </h1>
           <p className="text-sm text-[#141715]/75 leading-relaxed">
-            Signed in as <span className="font-mono text-xs">{user.email}</span>. This storefront admin panel is strictly locked to <span className="font-mono text-xs font-semibold">thakormaaz9@gmail.com</span> only.
+            Signed in as <span className="font-mono text-xs">{user.email}</span>. This storefront admin panel is strictly locked to <span className="font-mono text-xs font-semibold">thakormaaz@gmail.com</span> only.
           </p>
           <div className="flex flex-col gap-2.5">
             <button
@@ -392,7 +380,6 @@ export function ShopkeeperDashboard({
     { id: 'orders', label: `Orders (${pendingOrdersCount})`, icon: <ShoppingBag className="w-4 h-4" /> },
     { id: 'categories', label: 'Categories', icon: <FolderTree className="w-4 h-4" /> },
     { id: 'inventory', label: 'Inventory', icon: <Warehouse className="w-4 h-4" /> },
-    { id: 'coupons', label: 'Coupons', icon: <Tag className="w-4 h-4" /> },
     { id: 'community', label: 'Community', icon: <MessageSquare className="w-4 h-4" /> },
     { id: 'faqs', label: 'Bot FAQs', icon: <Bot className="w-4 h-4" /> },
     { id: 'reports', label: 'Sales Reports', icon: <BarChart3 className="w-4 h-4" /> },
@@ -1086,151 +1073,6 @@ export function ShopkeeperDashboard({
               </table>
             </div>
           </div>
-        ) : activeTab === 'coupons' ? (
-          <div className="space-y-6 max-w-4xl">
-            <h1 className="font-display text-3xl font-semibold text-[#141715]">
-              Coupons & Discounts
-            </h1>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const res = await authFetch('/api/admin/coupons', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    code: newCouponCode,
-                    discountType: newCouponType,
-                    discountValue: Number(newCouponValue),
-                    minOrderAmount: Number(newCouponMin),
-                    usageLimit: newCouponLimit ? Number(newCouponLimit) : null,
-                    expiresAt: newCouponExpiry || null,
-                    onePerPhone: newCouponOnePerPhone,
-                  }),
-                });
-                if (res.ok) {
-                  setNewCouponCode('');
-                  setNewCouponLimit('');
-                  setNewCouponExpiry('');
-                  setNewCouponOnePerPhone(false);
-                  await loadDashboard();
-                  onCatalogMutated();
-                  showToast('Coupon created.');
-                }
-              }}
-              className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-5 space-y-3"
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <input
-                  type="text"
-                  required
-                  value={newCouponCode}
-                  onChange={(e) => setNewCouponCode(e.target.value)}
-                  placeholder="CODE (e.g. OUD20)"
-                  className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono uppercase"
-                />
-                <select
-                  value={newCouponType}
-                  onChange={(e) => setNewCouponType(e.target.value as 'percent' | 'flat')}
-                  className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
-                >
-                  <option value="percent">% Off</option>
-                  <option value="flat">Flat ₹ Off</option>
-                </select>
-                <input
-                  type="number"
-                  required
-                  value={newCouponValue}
-                  onChange={(e) => setNewCouponValue(e.target.value)}
-                  placeholder="Value"
-                  className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
-                />
-                <input
-                  type="number"
-                  value={newCouponMin}
-                  onChange={(e) => setNewCouponMin(e.target.value)}
-                  placeholder="Min Order ₹"
-                  className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <input
-                  type="number"
-                  min={1}
-                  value={newCouponLimit}
-                  onChange={(e) => setNewCouponLimit(e.target.value)}
-                  placeholder="Usage cap (optional)"
-                  className="w-40 px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] tabular-nums"
-                />
-                <input
-                  type="date"
-                  value={newCouponExpiry}
-                  onChange={(e) => setNewCouponExpiry(e.target.value)}
-                  aria-label="Coupon expiry date"
-                  className="px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
-                />
-                <label className="inline-flex items-center gap-1.5 text-xs text-[#141715]/75 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={newCouponOnePerPhone}
-                    onChange={(e) => setNewCouponOnePerPhone(e.target.checked)}
-                  />
-                  <span>One use per phone</span>
-                </label>
-                <button
-                  type="submit"
-                  className="ml-auto px-4 py-2 text-xs font-semibold bg-[#0B3B2B] text-white rounded-lg cursor-pointer"
-                >
-                  Create Coupon
-                </button>
-              </div>
-            </form>
-
-            <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl divide-y divide-[#141715]/8">
-              {coupons.map((c) => (
-                <div key={c.id} className="p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
-                  <div>
-                    <span className="font-mono font-bold text-sm text-[#141715]">{c.code}</span>
-                    <span className="ml-2 text-[#141715]/65">
-                      {c.discountType === 'percent'
-                        ? `${c.discountValue}% off`
-                        : `${formatINR(c.discountValue)} off`}{' '}
-                      above {formatINR(c.minOrderAmount)}
-                    </span>
-                    <div className="text-[11px] text-[#141715]/50 mt-0.5 tabular-nums">
-                      Used: {c.usedCount ?? 0}
-                      {c.usageLimit ? ` / ${c.usageLimit}` : ''}
-                      {c.expiresAt ? ` · Expires ${new Date(c.expiresAt).toLocaleDateString()}` : ''}
-                      {c.onePerPhone ? ' · 1 per phone' : ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await authFetch(`/api/admin/coupons/${c.id}`, {
-                          method: 'PATCH',
-                          body: JSON.stringify({ isActive: !c.isActive }),
-                        });
-                        await loadDashboard();
-                      }}
-                      className="font-semibold text-[#0B3B2B] cursor-pointer"
-                    >
-                      {c.isActive ? 'Active (Pause)' : 'Paused (Enable)'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await authFetch(`/api/admin/coupons/${c.id}`, { method: 'DELETE' });
-                        await loadDashboard();
-                      }}
-                      className="text-[#991B1B] cursor-pointer"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
         ) : activeTab === 'community' ? (
           <div className="space-y-6 max-w-4xl">
             <h1 className="font-display text-3xl font-semibold text-[#141715]">
@@ -1482,9 +1324,12 @@ export function ShopkeeperDashboard({
 
             {(!settingsForm.upiId.trim() ||
               settingsForm.upiId.trim().toLowerCase() === 'alhafizperfume@okicici' ||
-              settingsForm.whatsappNumber.replace(/\D/g, '') === '919825012345') && (
+              !settingsForm.whatsappNumber.trim() ||
+              settingsForm.whatsappNumber.replace(/\D/g, '') === '919825012345' ||
+              !settingsForm.supportEmail.trim() ||
+              !settingsForm.address.trim()) && (
               <div className="bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#92400E] rounded-xl p-4 text-xs leading-relaxed">
-                <strong>Before going live:</strong> Update your real WhatsApp number, business address, support email, and verified UPI ID below so customer payments and messages reach you directly. Also remove any sample orders or coupons you don’t plan to honor.
+                <strong>Before going live:</strong> Fill in your real WhatsApp number, support email, business address, business hours, and About page story below so contact links, policies, and customer messages reach you directly. Also review sample orders and products you don’t plan to sell.
               </div>
             )}
 
@@ -1557,11 +1402,13 @@ export function ShopkeeperDashboard({
                       WhatsApp Number (digits with country code, e.g. 91XXXXXXXXXX)
                     </label>
                     <input
-                      type="text"
+                      type="tel"
+                      inputMode="tel"
                       value={settingsForm.whatsappNumber}
                       onChange={(e) =>
                         setSettingsForm({ ...settingsForm, whatsappNumber: e.target.value })
                       }
+                      placeholder="91XXXXXXXXXX"
                       className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono"
                     />
                   </div>
@@ -1722,10 +1569,11 @@ export function ShopkeeperDashboard({
                   </label>
                   <input
                     type="text"
-                    value={settingsForm.heroEyebrow ?? 'Mumbai · Surat · Kannauj Heritage Craft'}
+                    value={settingsForm.heroEyebrow ?? ''}
                     onChange={(e) =>
                       setSettingsForm({ ...settingsForm, heroEyebrow: e.target.value })
                     }
+                    placeholder="Optional short line above headline"
                     className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
                   />
                 </div>
@@ -1933,7 +1781,7 @@ export function ShopkeeperDashboard({
                       onChange={(e) =>
                         setSettingsForm({ ...settingsForm, upiId: e.target.value })
                       }
-                      placeholder="yourname@okicici"
+                      placeholder="yourname@oksbi"
                       className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono"
                     />
                   </div>
@@ -2097,6 +1945,202 @@ export function ShopkeeperDashboard({
                 </div>
               </div>
 
+              {/* 6. Why Al-Hafiz Strip (Admin-editable; no hardcoded claims) */}
+              <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-4">
+                <div>
+                  <h2 className="font-display text-xl font-semibold text-[#141715]">
+                    “Why {settingsForm.shopName}” Strip
+                  </h2>
+                  <p className="text-xs text-[#141715]/65 mt-0.5">
+                    Three short homepage points (how it’s made, purity, small batches). Leave blank to hide a point.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-[#141715]/70">
+                      Point 1 Title
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.whyPoint1Title ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, whyPoint1Title: e.target.value })
+                      }
+                      placeholder="e.g., How it’s made"
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                    <textarea
+                      rows={3}
+                      value={settingsForm.whyPoint1Body ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, whyPoint1Body: e.target.value })
+                      }
+                      placeholder="Short factual note about your distillation or blending..."
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-[#141715]/70">
+                      Point 2 Title
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.whyPoint2Title ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, whyPoint2Title: e.target.value })
+                      }
+                      placeholder="e.g., Oil purity"
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                    <textarea
+                      rows={3}
+                      value={settingsForm.whyPoint2Body ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, whyPoint2Body: e.target.value })
+                      }
+                      placeholder="Short factual note about ingredients or alcohol-free base..."
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-[#141715]/70">
+                      Point 3 Title
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.whyPoint3Title ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, whyPoint3Title: e.target.value })
+                      }
+                      placeholder="e.g., Small batches"
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                    <textarea
+                      rows={3}
+                      value={settingsForm.whyPoint3Body ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, whyPoint3Body: e.target.value })
+                      }
+                      placeholder="Short factual note about bottling, sizes, or packing..."
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 7. About Page */}
+              <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-4">
+                <div>
+                  <h2 className="font-display text-xl font-semibold text-[#141715]">
+                    About Page (/about)
+                  </h2>
+                  <p className="text-xs text-[#141715]/65 mt-0.5">
+                    Share your real story, shop location, and a photo of your counter or bottles.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      About Heading
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.aboutTitle ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, aboutTitle: e.target.value })
+                      }
+                      placeholder={`About ${settingsForm.shopName}`}
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                      Store Location (overrides address on About page)
+                    </label>
+                    <input
+                      type="text"
+                      value={settingsForm.aboutLocation ?? ''}
+                      onChange={(e) =>
+                        setSettingsForm({ ...settingsForm, aboutLocation: e.target.value })
+                      }
+                      placeholder="Shop address, city, state"
+                      className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                    Your Story (separate paragraphs with a blank line)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={settingsForm.aboutBody ?? ''}
+                    onChange={(e) =>
+                      setSettingsForm({ ...settingsForm, aboutBody: e.target.value })
+                    }
+                    placeholder="Write how your shop started, how you pick oils, and what customers can expect."
+                    className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                  />
+                </div>
+                <div className="bg-[#F9F6F0] border border-[#141715]/12 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center gap-4">
+                  {settingsForm.aboutImageUrl ? (
+                    <img
+                      src={settingsForm.aboutImageUrl}
+                      alt="About page photo"
+                      className="w-32 h-24 object-cover rounded-lg border border-[#141715]/10 bg-white shrink-0"
+                    />
+                  ) : (
+                    <div className="w-32 h-24 rounded-lg border border-dashed border-[#141715]/25 bg-white/70 flex items-center justify-center text-[11px] text-center text-[#141715]/50 px-2 shrink-0">
+                      No photo yet
+                    </div>
+                  )}
+                  <div className="space-y-2 text-xs">
+                    <div className="font-semibold text-[#141715]">About Page Photo</div>
+                    <p className="text-[#141715]/65">
+                      Upload a real photo (PNG, JPG, or WebP, max 2 MB).
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0B3B2B] text-white font-semibold cursor-pointer hover:bg-[#092A20]">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Upload Photo</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            if (file.size > 2 * 1024 * 1024) {
+                              showToast('About photo must be 2 MB or smaller.');
+                              return;
+                            }
+                            const reader = new FileReader();
+                            reader.onload = () => {
+                              if (typeof reader.result === 'string') {
+                                setSettingsForm((prev) =>
+                                  prev ? { ...prev, aboutImageUrl: reader.result as string } : prev,
+                                );
+                              }
+                            };
+                            reader.readAsDataURL(file);
+                          }}
+                        />
+                      </label>
+                      {settingsForm.aboutImageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setSettingsForm({ ...settingsForm, aboutImageUrl: '' })}
+                          className="px-3 py-2 rounded-lg border border-[#991B1B]/30 text-[#991B1B] font-semibold cursor-pointer hover:bg-[#FEE2E2]"
+                        >
+                          Remove Photo
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               <button
                 type="submit"
                 className="px-6 py-3 text-xs font-semibold bg-[#0B3B2B] text-white rounded-lg hover:bg-[#092A20] cursor-pointer"
@@ -2111,7 +2155,7 @@ export function ShopkeeperDashboard({
               </h2>
               <p className="text-xs text-[#141715]/70 leading-relaxed">
                 Admin access for this storefront is strictly restricted to the verified Google account{' '}
-                <span className="font-mono font-semibold text-[#0B3B2B]">thakormaaz9@gmail.com</span>. No other email can sign in to the Shopkeeper Studio or modify store settings.
+                <span className="font-mono font-semibold text-[#0B3B2B]">thakormaaz@gmail.com</span>. No other email can sign in to the Shopkeeper Studio or modify store settings.
               </p>
             </div>
           </div>
@@ -2119,10 +2163,10 @@ export function ShopkeeperDashboard({
           <div className="space-y-6 max-w-4xl">
             <div>
               <h1 className="font-display text-3xl font-semibold text-[#141715]">
-                Offline Concierge FAQs
+                Help Chat FAQs
               </h1>
               <p className="text-xs text-[#141715]/65 mt-1">
-                Teach the offline Attar Concierge instant replies in English, Hindi, and Gujarati without any API cost.
+                Add instant answers for the Help Chat in English, Hindi, and Gujarati (no API cost).
               </p>
             </div>
 
@@ -2259,7 +2303,7 @@ export function ShopkeeperDashboard({
             <div className="space-y-3">
               {faqs.length === 0 ? (
                 <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 text-xs text-[#141715]/60">
-                  No custom FAQs yet. Add one above to teach the offline Attar Concierge store-specific answers.
+                  No custom FAQs yet. Add one above to give customers instant answers in the Help Chat.
                 </div>
               ) : (
                 faqs.map((faq) => (

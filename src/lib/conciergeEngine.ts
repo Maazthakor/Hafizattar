@@ -1,5 +1,4 @@
-import { evaluateCouponDiscount } from './storeLogic.ts';
-import type { ConciergeFaqDTO, CouponDTO, ProductDTO, ShopSettingsDTO } from '../types/store.ts';
+import type { ConciergeFaqDTO, ProductDTO, ShopSettingsDTO } from '../types/store.ts';
 
 export type ConciergeLang = 'en' | 'hi' | 'gu';
 
@@ -20,7 +19,6 @@ export interface ConciergeResponse {
 
 export interface ConciergeContext {
   products: ProductDTO[];
-  coupons: CouponDTO[];
   faqs: ConciergeFaqDTO[];
   settings: ShopSettingsDTO;
   lang: ConciergeLang;
@@ -155,9 +153,9 @@ function pickText(lang: ConciergeLang, en: string, hi: string, gu: string): stri
 export function getWelcomeMessage(shopName: string, lang: ConciergeLang): string {
   return pickText(
     lang,
-    `Assalamu Alaikum! I am the ${shopName} offline Concierge. Ask about oud, musk, rose, budgets, offers, delivery estimates, or order tracking.`,
-    `अस्सलामु अलैकुम! मैं ${shopName} का ऑफ़लाइन कंसीयज हूँ। इत्र, बजट, ऑफर, डिलीवरी अनुमान या ऑर्डर ट्रैकिंग के बारे में पूछें।`,
-    `અસ્સલામુ અલૈકુમ! હું ${shopName} નો ઑફલાઇન કન્સીયર્જ છું. અત્તર, બજેટ, ઑફર, ડિલિવરી અંદાજ અથવા ઓર્ડર ટ્રેકિંગ વિશે પૂછો.`,
+    `Assalamu Alaikum! I am the ${shopName} Help Chat. Ask about oud, musk, rose, budgets, offers, delivery estimates, or order tracking.`,
+    `अस्सलामु अलैकुम! मैं ${shopName} की मदद चैट हूँ। इत्र, बजट, ऑफर, डिलीवरी अनुमान या ऑर्डर ट्रैकिंग के बारे में पूछें।`,
+    `અસ્સલામુ અલૈકુમ! હું ${shopName} ની મદદ ચેટ છું. અત્તર, બજેટ, ઑફર, ડિલિવરી અંદાજ અથવા ઓર્ડર ટ્રેકિંગ વિશે પૂછો.`,
   );
 }
 
@@ -166,7 +164,7 @@ export function getQuickReplies(lang: ConciergeLang): QuickReplyChip[] {
 }
 
 export function respondOfflineConcierge(rawMessage: string, ctx: ConciergeContext): ConciergeResponse {
-  const { products, coupons, faqs, settings, lang } = ctx;
+  const { products, faqs, settings, lang } = ctx;
   const shopName = settings.shopName || 'Al-Hafiz Perfume';
   const norm = normalizeText(rawMessage);
   const budget = parseBudgetINR(rawMessage);
@@ -259,50 +257,20 @@ export function respondOfflineConcierge(rawMessage: string, ctx: ConciergeContex
     };
   }
 
-  // 5. Coupons / Offers (read-only from storefront data)
+  // 5. Offers / Discounts (no coupon system)
   if (hasAny(norm, DICT.coupon)) {
-    const now = new Date();
-    const valid = coupons.filter((c) => {
-      const check = evaluateCouponDiscount(c, Math.max(c.minOrderAmount, 100000), now);
-      return check.valid;
-    });
-    if (valid.length === 0) {
-      return {
-        text: pickText(
-          lang,
-          'There are no active promo codes right now. Check back during festive releases or ask us on WhatsApp for gift set bundles.',
-          'अभी कोई सक्रिय कूपन कोड नहीं है। त्योहारों के ऑफर के लिए बाद में जांचें या गिफ्ट बंडल के लिए व्हाट्सएप करें।',
-          'હાલમાં કોઈ સક્રિય કૂપન કોડ નથી. તહેવારની ઑફર્સ માટે પછી તપાસો અથવા ગિફ્ટ બંડલ માટે વોટ્સએપ કરો.',
-        ),
-        productIds: [],
-        quickReplies: QUICK_REPLIES[lang],
-        suggestedAction: 'none',
-        suggestWhatsApp: false,
-        intent: 'coupon',
-      };
-    }
-    const list = valid
-      .slice(0, 5)
-      .map((c) => {
-        const benefit =
-          c.discountType === 'percent'
-            ? `${c.discountValue}% off (max ₹${c.maxDiscount})`
-            : `₹${c.discountValue} off`;
-        return `• ${c.code} — ${benefit}, min ₹${c.minOrderAmount}`;
-      })
-      .join('\n');
     return {
       text: pickText(
         lang,
-        `Active coupons you can apply at checkout:\n${list}`,
-        `चेकआउट पर लागू होने वाले सक्रिय कूपन:\n${list}`,
-        `ચેકઆઉટ પર લાગુ કરી શકાય તેવા સક્રિય કૂપન:\n${list}`,
+        'We do not use coupon codes right now. Please message us on WhatsApp if you are looking for gift sets or bulk orders.',
+        'अभी हम कूपन कोड का उपयोग नहीं करते हैं। गिफ्ट सेट या थोक ऑर्डर के लिए कृपया हमें व्हाट्सएप पर मैसेज करें।',
+        'હાલમાં અમે કૂપન કોડનો ઉપયોગ કરતા નથી. ગિફ્ટ સેટ અથવા જથ્થાબંધ ઓર્ડર માટે કૃપા કરીને વોટ્સએપ પર મેસેજ કરો.',
       ),
       productIds: [],
       quickReplies: QUICK_REPLIES[lang],
       suggestedAction: 'none',
-      suggestWhatsApp: false,
-      intent: 'coupon',
+      suggestWhatsApp: Boolean(settings.whatsappNumber.replace(/\D/g, '')),
+      intent: 'offer',
     };
   }
 

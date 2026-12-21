@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Compass, ShoppingBag, X } from 'lucide-react';
 import { formatINR } from '../lib/imageUtils';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import type { ProductDTO, ProductVariantDTO } from '../types/store';
 
 interface FragranceFinderModalProps {
   products: ProductDTO[];
   onClose: () => void;
-  onAddToCart: (product: ProductDTO, variant: ProductVariantDTO, qty: number) => void;
+  onAddToCart: (
+    product: ProductDTO,
+    variant: ProductVariantDTO,
+    qty: number,
+    sourceEl?: HTMLElement | null,
+  ) => void;
   onOpenDetail: (product: ProductDTO) => void;
 }
 
@@ -38,6 +44,8 @@ export function FragranceFinderModal({
   onAddToCart,
   onOpenDetail,
 }: FragranceFinderModalProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, true, onClose);
   const [selectedMood, setSelectedMood] = useState<string>('woody');
   const [selectedOccasion, setSelectedOccasion] = useState<string>('evening');
   const [selectedBudget, setSelectedBudget] = useState<string>('any');
@@ -99,30 +107,27 @@ export function FragranceFinderModal({
       .slice(0, 3);
   }, [products, selectedMood, selectedOccasion, selectedBudget]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
   return (
     <div
       className="fixed inset-0 z-50 bg-[#0B0E0D]/70 backdrop-blur-sm overflow-y-auto p-4 flex items-center justify-center"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="finder-modal-title"
       onClick={onClose}
     >
       <div
-        className="modal-enter bg-[#F9F6F0] border border-[#141715]/15 rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-2xl"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="modal-enter bg-[#F9F6F0] border border-[#141715]/15 rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-2xl outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="bg-[#0B3B2B] text-[#F9F6F0] px-6 py-5 flex items-center justify-between sticky top-0 z-10">
           <div className="flex items-center gap-3">
             <Compass className="w-5 h-5 text-[#D4AF63]" />
             <div>
-              <h2 className="font-display text-2xl font-semibold">Smart Attar Finder</h2>
+              <h2 id="finder-modal-title" className="font-display text-2xl font-semibold">
+                Smart Attar Finder
+              </h2>
               <p className="text-xs text-[#F9F6F0]/75">
                 Personalized scent matching by notes, occasion, and budget
               </p>
@@ -132,7 +137,7 @@ export function FragranceFinderModal({
             type="button"
             onClick={onClose}
             aria-label="Close Fragrance Finder"
-            className="p-2 rounded-lg text-[#F9F6F0]/80 hover:text-[#FFFFFF] hover:bg-white/10 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#F9F6F0]/80 hover:text-[#FFFFFF] hover:bg-white/10 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -248,8 +253,8 @@ export function FragranceFinderModal({
                       {variant && (
                         <button
                           type="button"
-                          onClick={() => onAddToCart(product, variant, 1)}
-                          className="mt-auto w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-lg hover:bg-[#092A20] cursor-pointer tabular-nums mt-3"
+                          onClick={(e) => onAddToCart(product, variant, 1, e.currentTarget)}
+                          className="mt-auto w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-lg hover:bg-[#092A20] transition-transform active:scale-95 cursor-pointer tabular-nums mt-3"
                         >
                           <ShoppingBag className="w-3.5 h-3.5" />
                           <span>Try {variant.sizeLabel} · {formatINR(variant.price)}</span>

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import { PackageSearch, Printer, X } from 'lucide-react';
 import { formatINR } from '../lib/imageUtils';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import type { OrderDTO } from '../types/store';
 
 interface OrderTrackerModalProps {
@@ -8,6 +9,9 @@ interface OrderTrackerModalProps {
 }
 
 export function OrderTrackerModal({ onClose }: OrderTrackerModalProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, true, onClose);
+
   const [orderCode, setOrderCode] = useState('');
   const [phone, setPhone] = useState('');
   const [loading, setLoading] = useState(false);
@@ -35,35 +39,32 @@ export function OrderTrackerModal({ onClose }: OrderTrackerModalProps) {
     }
   };
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
   return (
     <div
       className="fixed inset-0 z-50 bg-[#0B0E0D]/70 backdrop-blur-sm overflow-y-auto p-4 flex items-center justify-center"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="order-tracker-title"
       onClick={onClose}
     >
       <div
-        className="modal-enter bg-[#F9F6F0] border border-[#141715]/15 rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="modal-enter bg-[#F9F6F0] border border-[#141715]/15 rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-6 py-4 bg-[#FFFFFF] border-b border-[#141715]/10 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <PackageSearch className="w-5 h-5 text-[#0B3B2B]" />
-            <h2 className="font-display text-2xl font-semibold text-[#141715]">Track Your Order</h2>
+            <h2 id="order-tracker-title" className="font-display text-2xl font-semibold text-[#141715]">
+              Track Your Order
+            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close order tracker"
-            className="p-2 rounded-lg text-[#141715]/70 hover:bg-[#141715]/5 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#141715]/70 hover:bg-[#141715]/5 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -72,35 +73,38 @@ export function OrderTrackerModal({ onClose }: OrderTrackerModalProps) {
         <div className="p-6 space-y-5">
           <form onSubmit={handleLookup} className="space-y-3">
             <div>
-              <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
+              <label htmlFor="track-order-code" className="block text-xs font-semibold text-[#141715]/70 mb-1">
                 Order ID (e.g. AHP-123ABC)
               </label>
               <input
+                id="track-order-code"
                 type="text"
                 value={orderCode}
                 onChange={(e) => setOrderCode(e.target.value)}
                 placeholder="AHP-123ABC"
                 required
-                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] font-mono uppercase"
+                className="w-full min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] font-mono uppercase"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#141715]/70 mb-1">
-                Mobile Number
+              <label htmlFor="track-phone" className="block text-xs font-semibold text-[#141715]/70 mb-1">
+                10-Digit Mobile Number
               </label>
               <input
+                id="track-phone"
                 type="tel"
+                inputMode="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="9825411220"
+                placeholder="10-digit mobile number"
                 required
-                className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] tabular-nums"
+                className="w-full min-h-[44px] px-3.5 py-2.5 text-base sm:text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] tabular-nums"
               />
             </div>
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 text-sm font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-lg hover:bg-[#092A20] cursor-pointer disabled:opacity-50"
+              className="btn-primary w-full"
             >
               {loading ? 'Checking...' : 'Check Order Status'}
             </button>

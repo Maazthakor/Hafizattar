@@ -1,19 +1,32 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  Banknote,
   Check,
   CheckCircle2,
   Copy,
+  CreditCard,
   ExternalLink,
+  Gift,
   MessageCircle,
+  Mic,
   Minus,
   Plus,
   Printer,
   ShoppingBag,
+  Smartphone,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
 import { formatINR } from '../lib/imageUtils';
+import {
+  calculateOrderTotals,
+  GIFT_WRAP_FEE_INR,
+  lookupIndianPincodeLocation,
+} from '../lib/storeLogic';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import type { CartItem, OrderDTO, ShopSettingsDTO } from '../types/store';
 
 interface CartCheckoutDrawerProps {
@@ -24,6 +37,51 @@ interface CartCheckoutDrawerProps {
   onUpdateQty: (variantId: number, qty: number) => void;
   onRemoveItem: (variantId: number) => void;
   onOrderCompleted: (order: OrderDTO) => void;
+}
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: SpeechRecognitionResultLike;
+  };
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as Window & {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
 declare global {
@@ -58,16 +116,11 @@ export function CartCheckoutDrawer({
   onRemoveItem,
   onOrderCompleted,
 }: CartCheckoutDrawerProps) {
-  const [step, setStep] = useState<'bag' | 'checkout' | 'confirmed'>('bag');
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const prefersReducedMotion = useReducedMotion();
+  useFocusTrap(drawerRef, true, onClose);
 
-  // Coupon state
-  const [couponInput, setCouponInput] = useState('');
-  const [appliedCoupon, setAppliedCoupon] = useState<{
-    code: string;
-    discountAmount: number;
-    description: string;
-  } | null>(null);
-  const [couponError, setCouponError] = useState('');
+  const [step, setStep] = useState<'bag' | 'checkout' | 'confirmed'>('bag');
 
   // Guest checkout form
   const [customerName, setCustomerName] = useState('');
@@ -76,8 +129,18 @@ export function CartCheckoutDrawer({
   const [city, setCity] = useState('');
   const [stateName, setStateName] = useState('');
   const [pincode, setPincode] = useState('');
+  const [pincodeLookupNote, setPincodeLookupNote] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [orderNotes, setOrderNotes] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'RAZORPAY'>(
+  const [giftWrapEnabled, setGiftWrapEnabled] = useState(false);
+  const [engravingInitials, setEngravingInitials] = useState('');
+  const [giftMessage, setGiftMessage] = useState('');
+  const [dictationLang, setDictationLang] = useState<'en-IN' | 'hi-IN' | 'gu-IN'>('en-IN');
+  const [isDictating, setIsDictating] = useState(false);
+  const [dictationError, setDictationError] = useState('');
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const speechSupported = Boolean(getSpeechRecognitionCtor());
+  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'RAZORPAY' | 'COD'>(
     settings.razorpayEnabled && razorpayConfigured ? 'RAZORPAY' : 'UPI',
   );
   const [upiReference, setUpiReference] = useState('');
@@ -93,21 +156,127 @@ export function CartCheckoutDrawer({
   useEffect(() => {
     setPendingRazorpayOrder(null);
     setPendingPaymentToken('');
-  }, [items, appliedCoupon, paymentMethod]);
+  }, [items, paymentMethod, giftWrapEnabled, engravingInitials, giftMessage, orderNotes]);
 
-  const subtotal = items.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
-  const discountAmount = appliedCoupon ? Math.min(appliedCoupon.discountAmount, subtotal) : 0;
-  const afterDiscount = Math.max(0, subtotal - discountAmount);
-  const deliveryCharge =
+  const stopDictation = () => {
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    if (rec) {
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.stop();
+      } catch {
+        // already stopped
+      }
+    }
+    setIsDictating(false);
+  };
+
+  useEffect(() => {
+    if (!giftWrapEnabled && isDictating) {
+      stopDictation();
+    }
+  }, [giftWrapEnabled, isDictating]);
+
+  useEffect(() => {
+    return () => {
+      const rec = recognitionRef.current;
+      recognitionRef.current = null;
+      if (rec) {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        try {
+          rec.abort();
+        } catch {
+          // ignore cleanup abort errors
+        }
+      }
+    };
+  }, []);
+
+  const handleToggleDictation = () => {
+    setDictationError('');
+    if (isDictating) {
+      stopDictation();
+      return;
+    }
+
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setDictationError('Voice dictation is not supported in this browser. Please type your note.');
+      return;
+    }
+
+    try {
+      const recognition = new Ctor();
+      recognition.lang = dictationLang;
+      recognition.continuous = true;
+      recognition.interimResults = false;
+
+      recognition.onresult = (event) => {
+        let spoken = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          if (result.isFinal && result[0]?.transcript) {
+            spoken += `${result[0].transcript} `;
+          }
+        }
+        const cleaned = spoken.trim();
+        if (!cleaned) return;
+        setGiftMessage((prev) => {
+          const next = prev.trim() ? `${prev.trim()} ${cleaned}` : cleaned;
+          return next.slice(0, 180);
+        });
+      };
+
+      recognition.onerror = (event) => {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setDictationError('Microphone access was blocked. Allow microphone permission to dictate.');
+        } else if (event.error === 'no-speech') {
+          setDictationError('No speech detected. Tap the microphone and try again.');
+        } else if (event.error !== 'aborted') {
+          setDictationError('Could not capture voice note. Please try again or type your message.');
+        }
+        stopDictation();
+      };
+
+      recognition.onend = () => {
+        recognitionRef.current = null;
+        setIsDictating(false);
+      };
+
+      recognitionRef.current = recognition;
+      setIsDictating(true);
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      setIsDictating(false);
+      setDictationError('Unable to start voice dictation right now. Please type your message.');
+    }
+  };
+
+  const rawSubtotal = items.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
+  const {
+    subtotal,
+    deliveryCharge,
+    giftWrapCharge,
+    totalAmount,
+  } =
     items.length === 0
-      ? 0
-      : settings.freeDeliveryThreshold > 0 && afterDiscount >= settings.freeDeliveryThreshold
-      ? 0
-      : settings.standardDeliveryCharge;
-  const totalAmount = afterDiscount + deliveryCharge;
+      ? { subtotal: 0, deliveryCharge: 0, giftWrapCharge: 0, totalAmount: 0 }
+      : calculateOrderTotals({
+          subtotal: rawSubtotal,
+          discountAmount: 0,
+          freeDeliveryThreshold: settings.freeDeliveryThreshold,
+          standardDeliveryCharge: settings.standardDeliveryCharge,
+          giftWrapEnabled,
+        });
   const freeShippingRemaining =
     settings.freeDeliveryThreshold > 0
-      ? Math.max(0, settings.freeDeliveryThreshold - afterDiscount)
+      ? Math.max(0, settings.freeDeliveryThreshold - subtotal)
       : null;
 
   const hasCustomQr = Boolean(settings.upiQrImageUrl?.trim());
@@ -176,13 +345,49 @@ export function CartCheckoutDrawer({
     window.setTimeout(() => setUpiCopied(false), 1800);
   };
 
+  // Auto-fill editable city and state from 6-digit Indian pincode
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+    const cleanPin = pincode.replace(/\D/g, '');
+    if (cleanPin.length !== 6) {
+      setPincodeLookupNote('');
+      return;
+    }
+    let cancelled = false;
+    const applyMatch = (match: { city: string; state: string } | null) => {
+      if (cancelled || !match) return;
+      if (match.city) setCity(match.city);
+      if (match.state) setStateName(match.state);
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next.pincode;
+        if (match.city) delete next.city;
+        if (match.state) delete next.state;
+        return next;
+      });
+      setPincodeLookupNote(
+        match.city
+          ? `Detected ${match.city}, ${match.state}. You can edit if needed.`
+          : `Detected state: ${match.state}. Please enter your city.`,
+      );
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+
+    fetch(`/api/pincode/${cleanPin}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.state) {
+          applyMatch({ city: String(data.city || ''), state: String(data.state) });
+        } else {
+          applyMatch(lookupIndianPincodeLocation(cleanPin));
+        }
+      })
+      .catch(() => {
+        applyMatch(lookupIndianPincodeLocation(cleanPin));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pincode]);
 
   // Capture incomplete checkout interest for WhatsApp recovery once phone is entered
   useEffect(() => {
@@ -209,33 +414,38 @@ export function CartCheckoutDrawer({
     return () => window.clearTimeout(timer);
   }, [step, customerPhone, customerName, items, subtotal]);
 
-  const handleApplyCoupon = async (overrideCode?: string) => {
-    const codeToUse = (overrideCode ?? couponInput).trim();
-    if (!codeToUse) return;
-    setCouponError('');
-    try {
-      const res = await fetch('/api/coupons/validate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: codeToUse, subtotal, customerPhone }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Invalid coupon.');
-      }
-      setAppliedCoupon({
-        code: data.code,
-        discountAmount: data.discountAmount,
-        description: data.description,
-      });
-    } catch (err) {
-      setAppliedCoupon(null);
-      setCouponError(err instanceof Error ? err.message : 'Coupon invalid.');
+  const validateCheckoutForm = () => {
+    const errors: Record<string, string> = {};
+    if (customerName.trim().length < 2) {
+      errors.customerName = 'Please enter your full name.';
     }
+    const phoneDigits = customerPhone.replace(/\D/g, '');
+    if (phoneDigits.length < 10) {
+      errors.customerPhone = 'Enter a valid 10-digit mobile number.';
+    }
+    if (deliveryAddress.trim().length < 6) {
+      errors.deliveryAddress = 'Enter your house/flat number, street, and landmark.';
+    }
+    const pinDigits = pincode.replace(/\D/g, '');
+    if (!/^\d{6}$/.test(pinDigits) || pinDigits.startsWith('0')) {
+      errors.pincode = 'Enter a valid 6-digit Indian pincode.';
+    }
+    if (!city.trim()) {
+      errors.city = 'Enter your city.';
+    }
+    if (!stateName.trim()) {
+      errors.state = 'Enter your state.';
+    }
+    setFieldErrors(errors);
+    return Object.keys(errors).length === 0;
   };
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!validateCheckoutForm()) {
+      setCheckoutError('Please fix the highlighted fields above before placing your order.');
+      return;
+    }
     setSubmitting(true);
     setCheckoutError('');
 
@@ -243,6 +453,27 @@ export function CartCheckoutDrawer({
       let createdOrder = pendingRazorpayOrder;
       let paymentToken = pendingPaymentToken;
       if (!createdOrder || !paymentToken) {
+        const giftSummary = giftWrapEnabled
+          ? [
+              `[Luxury Velvet Gift-Wrap (+₹${GIFT_WRAP_FEE_INR})]`,
+              engravingInitials.trim() ? `Engraving: ${engravingInitials.trim()}` : '',
+              giftMessage.trim() ? `Card: ${giftMessage.trim()}` : '',
+            ]
+              .filter(Boolean)
+              .join(' | ')
+          : '';
+        const testerSummaryItems = items
+          .filter((i) => i.testerVial?.trim())
+          .map((i) => `${i.testerVial!.trim()} (with ${i.productName})`);
+        const testerSummary =
+          testerSummaryItems.length > 0
+            ? `[Complimentary 1ml Testers: ${testerSummaryItems.join(', ')}]`
+            : '';
+        const combinedOrderNotes = [testerSummary, giftSummary, orderNotes.trim()]
+          .filter(Boolean)
+          .join('\n')
+          .slice(0, 500);
+
         const res = await fetch('/api/orders', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -253,10 +484,10 @@ export function CartCheckoutDrawer({
             city,
             state: stateName,
             pincode,
-            orderNotes,
+            orderNotes: combinedOrderNotes,
+            giftWrapEnabled,
             paymentMethod,
             upiReference,
-            couponCode: appliedCoupon?.code ?? '',
             items: items.map((i) => ({ variantId: i.variantId, quantity: i.quantity })),
           }),
         });
@@ -393,23 +624,40 @@ export function CartCheckoutDrawer({
       : '';
 
   return (
-    <div
+    <motion.div
+      initial={prefersReducedMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0 }}
+      transition={{ duration: prefersReducedMotion ? 0 : 0.22, ease: [0.16, 1, 0.3, 1] }}
       className="fixed inset-0 z-50 flex justify-end bg-[#0B0E0D]/60 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cart-drawer-title"
       onClick={onClose}
     >
-      <div
-        className="drawer-enter bg-[#F9F6F0] w-full max-w-lg h-full flex flex-col shadow-2xl border-l border-[#141715]/15"
+      <motion.div
+        ref={drawerRef}
+        tabIndex={-1}
+        initial={prefersReducedMotion ? false : { x: '100%', scale: 0.94, opacity: 0.85 }}
+        animate={{ x: 0, scale: 1, opacity: 1 }}
+        exit={prefersReducedMotion ? { opacity: 0 } : { x: '100%', scale: 0.96, opacity: 0.85 }}
+        transition={
+          prefersReducedMotion
+            ? { duration: 0 }
+            : { type: 'spring', stiffness: 300, damping: 28, mass: 0.85 }
+        }
+        className="origin-right bg-[#F9F6F0] w-full max-w-lg h-full flex flex-col shadow-2xl border-l border-[#141715]/15 outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4 bg-[#FFFFFF] border-b border-[#141715]/10 flex items-center justify-between shrink-0">
+        <div className="px-5 py-4 bg-[#FFFFFF] border-b border-[#141715]/10 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <ShoppingBag className="w-5 h-5 text-[#0B3B2B]" />
-            <h2 className="font-display text-2xl font-semibold text-[#141715]">
+            <h2 id="cart-drawer-title" className="font-display text-2xl font-semibold text-[#141715]">
               {step === 'bag'
-                ? 'Your Scent Bag'
+                ? 'Your Bag'
                 : step === 'checkout'
-                ? 'One-Minute Guest Checkout'
+                ? 'Checkout'
                 : 'Order Confirmed'}
             </h2>
           </div>
@@ -417,7 +665,7 @@ export function CartCheckoutDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close shopping bag"
-            className="p-2 rounded-lg text-[#141715]/70 hover:bg-[#141715]/5 cursor-pointer"
+            className="w-11 h-11 rounded-lg flex items-center justify-center text-[#141715]/75 hover:bg-[#141715]/5 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -454,6 +702,14 @@ export function CartCheckoutDrawer({
                     {confirmedOrder.pincode}
                   </span>
                 </div>
+                {confirmedOrder.orderNotes && (
+                  <div className="flex justify-between gap-3 text-[#141715]/70">
+                    <span className="shrink-0">Gift / Order Note</span>
+                    <span className="text-right max-w-[260px] text-[#0B3B2B] font-medium whitespace-pre-line">
+                      {confirmedOrder.orderNotes}
+                    </span>
+                  </div>
+                )}
 
                 <div className="border-t border-[#141715]/10 pt-3 space-y-1.5 tabular-nums">
                   {confirmedOrder.items.map((item) => (
@@ -470,8 +726,23 @@ export function CartCheckoutDrawer({
                       <span>−{formatINR(confirmedOrder.discountAmount)}</span>
                     </div>
                   )}
+                  {(() => {
+                    const confirmedGiftWrapCharge = Math.max(
+                      0,
+                      confirmedOrder.totalAmount -
+                        (confirmedOrder.subtotal -
+                          confirmedOrder.discountAmount +
+                          confirmedOrder.deliveryCharge),
+                    );
+                    return confirmedGiftWrapCharge > 0 ? (
+                      <div className="flex justify-between text-[#0B3B2B]">
+                        <span>Luxury Velvet Gift-Wrap</span>
+                        <span>+{formatINR(confirmedGiftWrapCharge)}</span>
+                      </div>
+                    ) : null;
+                  })()}
                   <div className="flex justify-between text-[#141715]/70">
-                    <span>Delivery</span>
+                    <span>All-India Delivery</span>
                     <span>
                       {confirmedOrder.deliveryCharge === 0
                         ? 'Complimentary'
@@ -613,27 +884,34 @@ export function CartCheckoutDrawer({
                       <div className="text-xs text-[#141715]/60 tabular-nums">
                         {item.sizeLabel} · {formatINR(item.unitPrice)}
                       </div>
+                      {item.testerVial && (
+                        <div className="mt-1 inline-flex items-center gap-1 rounded-md bg-[#FFFDF7] border border-[#D4AF63]/50 px-2 py-0.5 text-[11px] font-medium text-[#7A5A1A]">
+                          <span>Free 1ml tester: {item.testerVial}</span>
+                        </div>
+                      )}
                       <div className="flex items-center gap-3 mt-2">
                         <div className="inline-flex items-center border border-[#141715]/15 rounded-lg bg-[#F9F6F0]">
                           <button
                             type="button"
+                            aria-label={`Decrease quantity of ${item.productName}`}
                             onClick={() => onUpdateQty(item.variantId, item.quantity - 1)}
-                            className="p-1.5 hover:bg-[#141715]/5 cursor-pointer"
+                            className="min-w-[44px] min-h-[44px] flex items-center justify-center hover:bg-[#141715]/5 cursor-pointer"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
-                          <span className="px-2.5 text-xs font-semibold tabular-nums">
+                          <span className="px-2 text-sm font-semibold tabular-nums">
                             {item.quantity}
                           </span>
                           <button
                             type="button"
+                            aria-label={`Increase quantity of ${item.productName}`}
                             onClick={() =>
                               onUpdateQty(
                                 item.variantId,
                                 Math.min(item.maxStock, item.quantity + 1),
                               )
                             }
-                            className="p-1.5 hover:bg-[#141715]/5 cursor-pointer"
+                            className="min-w-[44px] min-h-[44px] flex items-center justify-center hover:bg-[#141715]/5 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
@@ -643,7 +921,7 @@ export function CartCheckoutDrawer({
                           type="button"
                           onClick={() => onRemoveItem(item.variantId)}
                           aria-label={`Remove ${item.productName}`}
-                          className="text-[#141715]/45 hover:text-[#991B1B] p-1 cursor-pointer"
+                          className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#141715]/55 hover:text-[#991B1B] hover:bg-[#FEE2E2]/50 cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -656,70 +934,149 @@ export function CartCheckoutDrawer({
                 ))}
               </div>
 
-              {/* Coupon Box */}
-              <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-semibold text-[#141715]/70">
-                    Have a coupon code?
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCouponInput('HAFIZ10');
-                      void handleApplyCoupon('HAFIZ10');
-                    }}
-                    className="text-[11px] font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
-                  >
-                    Tap to try HAFIZ10
-                  </button>
-                </div>
-                <div className="flex gap-2">
+              {/* Luxury Velvet Gift-Wrap Option */}
+              <div
+                className={`rounded-xl border transition-colors p-4 space-y-3 ${
+                  giftWrapEnabled
+                    ? 'bg-[#0B3B2B]/[0.04] border-[#0B3B2B]/35'
+                    : 'bg-[#FFFFFF] border-[#141715]/10 hover:border-[#D4AF63]/60'
+                }`}
+              >
+                <label
+                  htmlFor="bag-gift-wrap"
+                  className="flex items-start gap-3 cursor-pointer select-none"
+                >
                   <input
-                    type="text"
-                    value={couponInput}
-                    onChange={(e) => setCouponInput(e.target.value)}
-                    placeholder="HAFIZ10"
-                    className="flex-1 px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0] font-mono uppercase focus:outline-none focus:border-[#0B3B2B]"
+                    id="bag-gift-wrap"
+                    type="checkbox"
+                    checked={giftWrapEnabled}
+                    onChange={(e) => setGiftWrapEnabled(e.target.checked)}
+                    className="mt-1 w-4 h-4 rounded border-[#141715]/30 accent-[#0B3B2B] cursor-pointer shrink-0"
                   />
-                  <button
-                    type="button"
-                    onClick={() => void handleApplyCoupon()}
-                    className="px-4 py-2 text-xs font-semibold bg-[#141715] text-[#F9F6F0] rounded-lg hover:bg-[#0B3B2B] cursor-pointer"
-                  >
-                    Apply
-                  </button>
-                </div>
-                {appliedCoupon && (
-                  <div className="flex items-center justify-between text-xs text-[#0B3B2B] font-medium">
-                    <span>
-                      Applied {appliedCoupon.code}: −{formatINR(appliedCoupon.discountAmount)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAppliedCoupon(null);
-                        setCouponInput('');
-                      }}
-                      className="underline cursor-pointer"
-                    >
-                      Remove
-                    </button>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#141715]">
+                        <Gift className="w-4 h-4 text-[#7A5A1A] shrink-0" />
+                        <span>Luxury Velvet Gift-Wrap</span>
+                      </span>
+                      <span className="text-xs font-semibold text-[#0B3B2B] whitespace-nowrap tabular-nums">
+                        +{formatINR(GIFT_WRAP_FEE_INR)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#141715]/65 mt-0.5 leading-relaxed">
+                      Emerald velvet presentation pouch, gold ribbon seal, and custom engraving / handwritten gift card note.
+                    </p>
+                  </div>
+                </label>
+
+                {giftWrapEnabled && (
+                  <div className="space-y-3 pt-3 border-t border-[#141715]/10">
+                    <div>
+                      <label
+                        htmlFor="bag-engraving-initials"
+                        className="block text-xs font-semibold text-[#141715]/80 mb-1"
+                      >
+                        Engraving Initials / Name Tag (Optional)
+                      </label>
+                      <input
+                        id="bag-engraving-initials"
+                        type="text"
+                        maxLength={24}
+                        value={engravingInitials}
+                        onChange={(e) => setEngravingInitials(e.target.value)}
+                        placeholder="e.g. A.K. or For Tariq"
+                        className="w-full min-h-[44px] px-3.5 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B]"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label
+                          htmlFor="bag-gift-message"
+                          className="block text-xs font-semibold text-[#141715]/80"
+                        >
+                          Custom Gift Card &amp; Engraving Note
+                        </label>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {speechSupported && (
+                            <select
+                              aria-label="Dictation language"
+                              value={dictationLang}
+                              disabled={isDictating}
+                              onChange={(e) =>
+                                setDictationLang(e.target.value as 'en-IN' | 'hi-IN' | 'gu-IN')
+                              }
+                              className="text-[11px] font-medium text-[#141715]/75 bg-[#FFFFFF] border border-[#141715]/15 rounded px-1.5 py-0.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <option value="en-IN">EN</option>
+                              <option value="hi-IN">HI</option>
+                              <option value="gu-IN">GU</option>
+                            </select>
+                          )}
+                          <span className="text-[11px] text-[#141715]/50 tabular-nums">
+                            {giftMessage.length}/180
+                          </span>
+                        </div>
+                      </div>
+                      <div className="relative">
+                        <textarea
+                          id="bag-gift-message"
+                          rows={2}
+                          maxLength={180}
+                          value={giftMessage}
+                          onChange={(e) => setGiftMessage(e.target.value)}
+                          placeholder={
+                            isDictating
+                              ? 'Listening… speak your greeting note now'
+                              : 'Write or dictate a personal wish or engraving note...'
+                          }
+                          className={`w-full pl-3.5 pr-12 py-2.5 text-sm rounded-lg border bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] resize-none transition-colors ${
+                            isDictating ? 'border-[#991B1B]/60 ring-1 ring-[#991B1B]/25' : 'border-[#141715]/15'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={handleToggleDictation}
+                          aria-label={isDictating ? 'Stop voice dictation' : 'Dictate gift message'}
+                          aria-pressed={isDictating}
+                          title={isDictating ? 'Stop dictation' : 'Dictate with microphone'}
+                          className={`absolute right-1.5 bottom-1.5 w-11 h-11 rounded-lg flex items-center justify-center transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B3B2B] ${
+                            isDictating
+                              ? 'bg-[#991B1B] text-[#FFFFFF] animate-pulse'
+                              : 'bg-[#F1ECE1] text-[#0B3B2B] hover:bg-[#0B3B2B] hover:text-[#F9F6F0]'
+                          }`}
+                        >
+                          {isDictating ? (
+                            <Square className="w-4 h-4 fill-current" />
+                          ) : (
+                            <Mic className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                      {isDictating && (
+                        <p className="mt-1 text-[11px] font-medium text-[#991B1B]">
+                          Listening… tap the square button when you finish speaking.
+                        </p>
+                      )}
+                      {dictationError && (
+                        <p className="mt-1 text-[11px] text-[#991B1B]">{dictationError}</p>
+                      )}
+                    </div>
                   </div>
                 )}
-                {couponError && <p className="text-xs text-[#991B1B]">{couponError}</p>}
               </div>
             </>
           ) : (
             /* Express Guest Checkout Form */
-            <form id="guest-checkout-form" onSubmit={handlePlaceOrder} className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs text-[#0B3B2B] font-medium">
-                  No account signup needed — order in under 1 minute
+            <form id="guest-checkout-form" onSubmit={handlePlaceOrder} noValidate className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs sm:text-sm text-[#0B3B2B] font-medium">
+                  Guest checkout — no account needed
                 </span>
                 <button
                   type="button"
                   onClick={() => setStep('bag')}
-                  className="text-xs font-semibold underline text-[#141715]/70 hover:text-[#141715] cursor-pointer"
+                  className="min-h-[44px] px-2 text-sm font-semibold underline text-[#141715]/75 hover:text-[#141715] cursor-pointer shrink-0"
                 >
                   Edit Bag
                 </button>
@@ -727,121 +1084,215 @@ export function CartCheckoutDrawer({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#141715]/75 mb-1">
+                  <label htmlFor="chk-name" className="block text-sm font-semibold text-[#141715]/80 mb-1">
                     Full Name *
                   </label>
                   <input
+                    id="chk-name"
                     type="text"
-                    required
+                    autoComplete="name"
                     value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Tariq Mansoor"
-                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B]"
+                    onChange={(e) => {
+                      setCustomerName(e.target.value);
+                      if (fieldErrors.customerName) setFieldErrors((p) => ({ ...p, customerName: '' }));
+                    }}
+                    placeholder="Your full name"
+                    className={`w-full min-h-[44px] px-3.5 text-base rounded-lg border bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] ${
+                      fieldErrors.customerName ? 'border-[#991B1B]' : 'border-[#141715]/15'
+                    }`}
                   />
+                  {fieldErrors.customerName && (
+                    <p className="mt-1 text-xs text-[#991B1B]">{fieldErrors.customerName}</p>
+                  )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#141715]/75 mb-1">
+                  <label htmlFor="chk-phone" className="block text-sm font-semibold text-[#141715]/80 mb-1">
                     Mobile Number *
                   </label>
                   <input
+                    id="chk-phone"
                     type="tel"
-                    required
+                    inputMode="tel"
+                    autoComplete="tel"
                     value={customerPhone}
-                    onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder="98250 12345"
-                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] tabular-nums"
+                    onChange={(e) => {
+                      setCustomerPhone(e.target.value);
+                      if (fieldErrors.customerPhone) setFieldErrors((p) => ({ ...p, customerPhone: '' }));
+                    }}
+                    placeholder="10-digit mobile number"
+                    className={`w-full min-h-[44px] px-3.5 text-base rounded-lg border bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] tabular-nums ${
+                      fieldErrors.customerPhone ? 'border-[#991B1B]' : 'border-[#141715]/15'
+                    }`}
                   />
+                  {fieldErrors.customerPhone && (
+                    <p className="mt-1 text-xs text-[#991B1B]">{fieldErrors.customerPhone}</p>
+                  )}
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#141715]/75 mb-1">
+                <label htmlFor="chk-address" className="block text-sm font-semibold text-[#141715]/80 mb-1">
                   Delivery Address *
                 </label>
                 <textarea
+                  id="chk-address"
                   rows={2}
-                  required
+                  autoComplete="street-address"
                   value={deliveryAddress}
-                  onChange={(e) => setDeliveryAddress(e.target.value)}
+                  onChange={(e) => {
+                    setDeliveryAddress(e.target.value);
+                    if (fieldErrors.deliveryAddress) setFieldErrors((p) => ({ ...p, deliveryAddress: '' }));
+                  }}
                   placeholder="House/Flat No, Street, Landmark"
-                  className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B]"
+                  className={`w-full px-3.5 py-2.5 text-base rounded-lg border bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] ${
+                    fieldErrors.deliveryAddress ? 'border-[#991B1B]' : 'border-[#141715]/15'
+                  }`}
                 />
+                {fieldErrors.deliveryAddress && (
+                  <p className="mt-1 text-xs text-[#991B1B]">{fieldErrors.deliveryAddress}</p>
+                )}
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label htmlFor="chk-pincode" className="block text-sm font-semibold text-[#141715]/80 mb-1">
+                  Pincode *
+                </label>
+                <input
+                  id="chk-pincode"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoComplete="postal-code"
+                  value={pincode}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    setPincode(digits);
+                    if (fieldErrors.pincode) setFieldErrors((p) => ({ ...p, pincode: '' }));
+                  }}
+                  placeholder="6-digit pincode (auto-fills city & state)"
+                  className={`w-full min-h-[44px] px-3.5 text-base rounded-lg border bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] tabular-nums ${
+                    fieldErrors.pincode ? 'border-[#991B1B]' : 'border-[#141715]/15'
+                  }`}
+                />
+                {fieldErrors.pincode ? (
+                  <p className="mt-1 text-xs text-[#991B1B]">{fieldErrors.pincode}</p>
+                ) : pincodeLookupNote ? (
+                  <p className="mt-1 text-xs text-[#0B3B2B]">{pincodeLookupNote}</p>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#141715]/75 mb-1">
+                  <label htmlFor="chk-city" className="block text-sm font-semibold text-[#141715]/80 mb-1">
                     City *
                   </label>
                   <input
+                    id="chk-city"
                     type="text"
-                    required
+                    autoComplete="address-level2"
                     value={city}
-                    onChange={(e) => setCity(e.target.value)}
-                    placeholder="Surat"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B]"
+                    onChange={(e) => {
+                      setCity(e.target.value);
+                      if (fieldErrors.city) setFieldErrors((p) => ({ ...p, city: '' }));
+                    }}
+                    placeholder="City"
+                    className={`w-full min-h-[44px] px-3.5 text-base rounded-lg border bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] ${
+                      fieldErrors.city ? 'border-[#991B1B]' : 'border-[#141715]/15'
+                    }`}
                   />
+                  {fieldErrors.city && (
+                    <p className="mt-1 text-xs text-[#991B1B]">{fieldErrors.city}</p>
+                  )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#141715]/75 mb-1">
+                  <label htmlFor="chk-state" className="block text-sm font-semibold text-[#141715]/80 mb-1">
                     State *
                   </label>
                   <input
+                    id="chk-state"
                     type="text"
-                    required
+                    autoComplete="address-level1"
                     value={stateName}
-                    onChange={(e) => setStateName(e.target.value)}
-                    placeholder="Gujarat"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B]"
+                    onChange={(e) => {
+                      setStateName(e.target.value);
+                      if (fieldErrors.state) setFieldErrors((p) => ({ ...p, state: '' }));
+                    }}
+                    placeholder="State"
+                    className={`w-full min-h-[44px] px-3.5 text-base rounded-lg border bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] ${
+                      fieldErrors.state ? 'border-[#991B1B]' : 'border-[#141715]/15'
+                    }`}
                   />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#141715]/75 mb-1">
-                    Pincode *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={pincode}
-                    onChange={(e) => setPincode(e.target.value)}
-                    placeholder="395003"
-                    className="w-full px-3 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] tabular-nums"
-                  />
+                  {fieldErrors.state && (
+                    <p className="mt-1 text-xs text-[#991B1B]">{fieldErrors.state}</p>
+                  )}
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#141715]/75 mb-1">
-                  Order Notes (Optional)
+                <label htmlFor="chk-notes" className="block text-sm font-semibold text-[#141715]/80 mb-1">
+                  Delivery Notes (Optional)
                 </label>
                 <input
+                  id="chk-notes"
                   type="text"
                   value={orderNotes}
                   onChange={(e) => setOrderNotes(e.target.value)}
-                  placeholder="Gift wrapping message or delivery timing"
-                  className="w-full px-3.5 py-2 text-sm rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B]"
+                  placeholder="Preferred delivery timing or landmark"
+                  className="w-full min-h-[44px] px-3.5 text-base rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B]"
                 />
               </div>
 
+              {giftWrapEnabled && (
+                <div className="bg-[#0B3B2B]/[0.05] border border-[#0B3B2B]/20 rounded-xl px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <Gift className="w-4 h-4 text-[#7A5A1A] shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[#0B3B2B] tabular-nums">
+                        Luxury Velvet Gift-Wrap Added (+{formatINR(GIFT_WRAP_FEE_INR)})
+                      </div>
+                      {(engravingInitials.trim() || giftMessage.trim()) && (
+                        <p className="text-[#141715]/75 mt-0.5 break-words">
+                          {engravingInitials.trim() ? `Engraving: ${engravingInitials.trim()}` : ''}
+                          {engravingInitials.trim() && giftMessage.trim() ? ' · ' : ''}
+                          {giftMessage.trim() ? `“${giftMessage.trim()}”` : ''}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setStep('bag')}
+                    className="text-[#0B3B2B] font-semibold underline shrink-0 cursor-pointer"
+                  >
+                    Edit
+                  </button>
+                </div>
+              )}
+
               {/* Payment Method */}
-              <div className="space-y-2 pt-2">
-                <label className="block text-xs font-semibold text-[#141715]/75">
+              <div className="space-y-2.5 pt-2">
+                <label className="block text-sm font-semibold text-[#141715]/80">
                   Payment Method
                 </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-2.5">
                   {settings.razorpayEnabled && (
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('RAZORPAY')}
-                      className={`p-3 text-left rounded-xl border text-xs cursor-pointer ${
+                      className={`min-h-[56px] p-3.5 text-left rounded-xl border text-sm flex items-center gap-3 cursor-pointer ${
                         paymentMethod === 'RAZORPAY'
                           ? 'bg-[#0B3B2B] text-[#F9F6F0] border-[#0B3B2B]'
-                          : 'bg-[#FFFFFF] text-[#141715] border-[#141715]/15'
+                          : 'bg-[#FFFFFF] text-[#141715] border-[#141715]/15 hover:border-[#0B3B2B]'
                       }`}
                     >
-                      <div className="font-semibold">Razorpay Online</div>
-                      <div className="opacity-75 mt-0.5">
-                        {razorpayConfigured ? 'Cards / UPI / Netbanking' : 'Requires Keys'}
+                      <CreditCard className="w-5 h-5 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-semibold">Razorpay (UPI / Card / Netbanking)</div>
+                        <div className="text-xs opacity-80 mt-0.5">
+                          {razorpayConfigured
+                            ? 'Pay securely online via Visa, Mastercard, RuPay, or UPI'
+                            : 'Online gateway needs keys configured'}
+                        </div>
                       </div>
                     </button>
                   )}
@@ -849,15 +1300,40 @@ export function CartCheckoutDrawer({
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('UPI')}
-                    className={`p-3 text-left rounded-xl border text-xs cursor-pointer ${
+                    className={`min-h-[56px] p-3.5 text-left rounded-xl border text-sm flex items-center gap-3 cursor-pointer ${
                       paymentMethod === 'UPI'
                         ? 'bg-[#0B3B2B] text-[#F9F6F0] border-[#0B3B2B]'
-                        : 'bg-[#FFFFFF] text-[#141715] border-[#141715]/15'
+                        : 'bg-[#FFFFFF] text-[#141715] border-[#141715]/15 hover:border-[#0B3B2B]'
                     }`}
                   >
-                    <div className="font-semibold">UPI Direct</div>
-                    <div className="opacity-75 mt-0.5">GPay / PhonePe</div>
+                    <Smartphone className="w-5 h-5 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-semibold">UPI Direct (GPay / PhonePe / Paytm)</div>
+                      <div className="text-xs opacity-80 mt-0.5">
+                        Scan QR code and send payment screenshot on WhatsApp
+                      </div>
+                    </div>
                   </button>
+
+                  {settings.codEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentMethod('COD')}
+                      className={`min-h-[56px] p-3.5 text-left rounded-xl border text-sm flex items-center gap-3 cursor-pointer ${
+                        paymentMethod === 'COD'
+                          ? 'bg-[#0B3B2B] text-[#F9F6F0] border-[#0B3B2B]'
+                          : 'bg-[#FFFFFF] text-[#141715] border-[#141715]/15 hover:border-[#0B3B2B]'
+                      }`}
+                    >
+                      <Banknote className="w-5 h-5 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-semibold">Cash on Delivery (COD)</div>
+                        <div className="text-xs opacity-80 mt-0.5">
+                          Pay in cash when your parcel arrives
+                        </div>
+                      </div>
+                    </button>
+                  )}
                 </div>
 
                 {paymentMethod === 'UPI' && (
@@ -946,14 +1422,17 @@ export function CartCheckoutDrawer({
                 <span>Subtotal</span>
                 <span>{formatINR(subtotal)}</span>
               </div>
-              {discountAmount > 0 && (
-                <div className="flex justify-between text-[#0B3B2B] font-medium">
-                  <span>Discount ({appliedCoupon?.code})</span>
-                  <span>−{formatINR(discountAmount)}</span>
+              {giftWrapEnabled && (
+                <div className="flex justify-between text-[#0B3B2B]">
+                  <span className="inline-flex items-center gap-1">
+                    <Gift className="w-3.5 h-3.5 text-[#7A5A1A]" />
+                    Luxury Velvet Gift-Wrap
+                  </span>
+                  <span className="font-medium tabular-nums">+{formatINR(giftWrapCharge)}</span>
                 </div>
               )}
               <div className="flex justify-between text-[#141715]/70">
-                <span>Delivery</span>
+                <span>All-India Delivery</span>
                 <span>{deliveryCharge === 0 ? 'Complimentary' : formatINR(deliveryCharge)}</span>
               </div>
               <div className="flex justify-between text-base font-bold text-[#141715] pt-1.5 border-t border-[#141715]/10">
@@ -966,9 +1445,9 @@ export function CartCheckoutDrawer({
               <button
                 type="button"
                 onClick={() => setStep('checkout')}
-                className="w-full py-3 text-sm font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-xl hover:bg-[#092A20] transition-colors cursor-pointer"
+                className="btn-primary w-full"
               >
-                Proceed to Guest Checkout →
+                Proceed to Checkout →
               </button>
             ) : (
               <div className="space-y-2">
@@ -976,22 +1455,24 @@ export function CartCheckoutDrawer({
                   type="submit"
                   form="guest-checkout-form"
                   disabled={submitting || (paymentMethod === 'UPI' && !isUpiAvailable)}
-                  className="w-full py-3 text-sm font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-xl hover:bg-[#092A20] disabled:opacity-50 transition-colors cursor-pointer tabular-nums"
+                  className="btn-primary w-full tabular-nums"
                 >
                   {submitting
-                    ? 'Verifying & Processing...'
+                    ? 'Processing...'
                     : paymentMethod === 'RAZORPAY'
-                    ? `Pay Online with Razorpay · ${formatINR(totalAmount)}`
+                    ? `Pay with Razorpay · ${formatINR(totalAmount)}`
+                    : paymentMethod === 'COD'
+                    ? `Place COD Order · ${formatINR(totalAmount)}`
                     : `Place Order & Verify on WhatsApp · ${formatINR(totalAmount)}`}
                 </button>
-                <p className="text-[11px] text-center text-[#141715]/55">
-                  Server-locked pricing, signed checkout session, and verified Razorpay signature check.
+                <p className="text-xs text-center text-[#141715]/60">
+                  Prices and delivery charges are confirmed before your order is placed.
                 </p>
               </div>
             )}
           </div>
         )}
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

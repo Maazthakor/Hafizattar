@@ -4,7 +4,6 @@ import {
   categories,
   communityPosts,
   conciergeFaqs,
-  coupons,
   productImages,
   productVariants,
   products,
@@ -37,7 +36,8 @@ async function runSeedIfEmpty(): Promise<void> {
       sameStateDeliveryDays: '2–4',
       otherStateDeliveryDays: '4–7',
       freeDeliveryThreshold: 0,
-      standardDeliveryCharge: 80,
+      standardDeliveryCharge: 100,
+      heroEyebrow: '',
       heroHeadline: 'Pure Aged Oud & Botanical Attars, Distilled Without Compromise',
       heroSubheadline:
         'Small-batch alcohol-free perfume oils matured in copper degs and sandalwood vessels. Delivered across India with one-minute guest checkout.',
@@ -49,7 +49,7 @@ async function runSeedIfEmpty(): Promise<void> {
     });
   }
 
-  // Only seed demo catalog, reviews, coupons, and FAQs when SEED_DEMO=true
+  // Only seed demo catalog, reviews, and FAQs when SEED_DEMO=true
   if (process.env.SEED_DEMO !== 'true') {
     return;
   }
@@ -345,37 +345,6 @@ async function runSeedIfEmpty(): Promise<void> {
     ]);
   }
 
-  // Coupons
-  await db.insert(coupons).values([
-    {
-      code: 'HAFIZ10',
-      description: '10% welcome saving on orders above ₹999',
-      discountType: 'percent',
-      discountValue: 10,
-      minOrderAmount: 999,
-      maxDiscount: 1500,
-      isActive: true,
-    },
-    {
-      code: 'EID500',
-      description: 'Flat ₹500 off festive orders above ₹2,999',
-      discountType: 'flat',
-      discountValue: 500,
-      minOrderAmount: 2999,
-      maxDiscount: 500,
-      isActive: true,
-    },
-    {
-      code: 'MUSK15',
-      description: '15% collector privilege above ₹2,499',
-      discountType: 'percent',
-      discountValue: 15,
-      minOrderAmount: 2499,
-      maxDiscount: 2000,
-      isActive: true,
-    },
-  ]);
-
   // Community posts
   await db.insert(communityPosts).values([
     {
@@ -383,15 +352,6 @@ async function runSeedIfEmpty(): Promise<void> {
       body: 'Our small-lot 2019 Cambodian distillation has completed its sandalwood-vessel rest. Only 40 flacons of 12ml and 24ml are available this season.',
       postType: 'announcement',
       authorName: 'Master Perfumer, Al-Hafiz Perfume',
-      isAdminPost: true,
-      isApproved: true,
-      replyText: '',
-    },
-    {
-      title: 'Festive Gifting Offer: 15% Off Royal Emerald Discovery Coffret',
-      body: 'Pair any Gift Coffret with code HAFIZ10 for 10% off your first flacon.',
-      postType: 'offer',
-      authorName: 'Al-Hafiz Perfume Atelier',
       isAdminPost: true,
       isApproved: true,
       replyText: '',

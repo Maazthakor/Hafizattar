@@ -58,10 +58,11 @@ test('getImageDimensions reads actual WebP asset dimensions', () => {
   assert.deepEqual(heroDims, { width: 960, height: 536 });
 });
 
-test('buildSitemapXml outputs image sitemap entries for homepage and active products', () => {
+test('buildSitemapXml outputs image sitemap entries for homepage, about, blog, and active products', () => {
   const xml = buildSitemapXml({
     base: 'https://alhafizperfume.in',
     shopName: 'Al-Hafiz Perfume',
+    contentPaths: ['/about', '/blog', '/blog/oud-vs-musk'],
     products: [
       {
         slug: 'al-shams-royal-oud',
@@ -74,6 +75,9 @@ test('buildSitemapXml outputs image sitemap entries for homepage and active prod
 
   assert.ok(xml.includes('xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'));
   assert.ok(xml.includes(`<image:loc>${buildDefaultOgImageUrl('https://alhafizperfume.in')}</image:loc>`));
+  assert.ok(xml.includes('<loc>https://alhafizperfume.in/about</loc>'));
+  assert.ok(xml.includes('<loc>https://alhafizperfume.in/blog</loc>'));
+  assert.ok(xml.includes('<loc>https://alhafizperfume.in/blog/oud-vs-musk</loc>'));
   assert.ok(xml.includes('<loc>https://alhafizperfume.in/product/al-shams-royal-oud</loc>'));
   assert.ok(xml.includes('<lastmod>2026-12-15</lastmod>'));
   assert.ok(xml.includes('<changefreq>weekly</changefreq>'));

@@ -20,7 +20,6 @@ import { formatINR, getResponsiveSrcSet } from '../lib/imageUtils';
 import { estimateDeliveryByPincode, type PincodeEstimate } from '../lib/storeLogic';
 import type {
   ConciergeFaqDTO,
-  CouponDTO,
   ProductDTO,
   ProductVariantDTO,
   ShopSettingsDTO,
@@ -28,12 +27,16 @@ import type {
 
 interface AttarConciergeChatProps {
   products: ProductDTO[];
-  coupons: CouponDTO[];
   faqs: ConciergeFaqDTO[];
   settings: ShopSettingsDTO;
   isOpen: boolean;
   onClose: () => void;
-  onAddToCart: (product: ProductDTO, variant: ProductVariantDTO, qty: number) => void;
+  onAddToCart: (
+    product: ProductDTO,
+    variant: ProductVariantDTO,
+    qty: number,
+    sourceEl?: HTMLElement | null,
+  ) => void;
   onOpenDetail: (product: ProductDTO, initialSize?: string) => void;
 }
 
@@ -67,7 +70,6 @@ const LANG_OPTIONS: Array<{ id: ConciergeLang; label: string }> = [
 
 export function AttarConciergeChat({
   products,
-  coupons,
   faqs,
   settings,
   isOpen,
@@ -213,7 +215,6 @@ export function AttarConciergeChat({
 
     const reply = respondOfflineConcierge(text, {
       products,
-      coupons,
       faqs,
       settings,
       lang,
@@ -303,7 +304,7 @@ export function AttarConciergeChat({
   return (
     <aside
       role="dialog"
-      aria-label={`${settings.shopName} Attar Concierge`}
+      aria-label={`${settings.shopName} Help Chat`}
       className="modal-enter fixed bottom-20 right-4 sm:right-5 z-50 w-[calc(100vw-2rem)] sm:w-[390px] h-[min(570px,calc(100vh-7rem))] rounded-2xl bg-[#F9F6F0] border border-[#141715]/15 shadow-2xl flex flex-col overflow-hidden no-print"
     >
       {/* Header */}
@@ -314,7 +315,7 @@ export function AttarConciergeChat({
           </div>
           <div className="min-w-0">
             <div className="font-display text-lg font-semibold leading-tight truncate">
-              Attar Concierge
+              Help Chat
             </div>
             <div className="text-[11px] text-[#F9F6F0]/75 truncate">
               Instant offline helper
@@ -351,7 +352,7 @@ export function AttarConciergeChat({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Attar Concierge"
+            aria-label="Close Help Chat"
             className="p-1.5 rounded-lg text-[#F9F6F0]/80 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -432,8 +433,10 @@ export function AttarConciergeChat({
                           {firstInStock && firstInStock.stockQuantity > 0 && (
                             <button
                               type="button"
-                              onClick={() => onAddToCart(product, firstInStock, 1)}
-                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-md hover:bg-[#092A20] cursor-pointer whitespace-nowrap"
+                              onClick={(e) =>
+                                onAddToCart(product, firstInStock, 1, e.currentTarget)
+                              }
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-md hover:bg-[#092A20] transition-transform active:scale-95 cursor-pointer whitespace-nowrap"
                             >
                               <ShoppingBag className="w-3 h-3" />
                               <span>Add</span>

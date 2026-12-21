@@ -5,7 +5,7 @@ import {
   parseBudgetINR,
   respondOfflineConcierge,
 } from '../src/lib/conciergeEngine.ts';
-import type { ConciergeFaqDTO, CouponDTO, ProductDTO, ShopSettingsDTO } from '../src/types/store.ts';
+import type { ConciergeFaqDTO, ProductDTO, ShopSettingsDTO } from '../src/types/store.ts';
 
 const baseSettings: ShopSettingsDTO = {
   id: 1,
@@ -104,19 +104,6 @@ const sampleProducts: ProductDTO[] = [
   },
 ];
 
-const sampleCoupons: CouponDTO[] = [
-  {
-    id: 1,
-    code: 'WELCOME10',
-    description: '10% off first order',
-    discountType: 'percent',
-    discountValue: 10,
-    minOrderAmount: 500,
-    maxDiscount: 200,
-    isActive: true,
-  },
-];
-
 const sampleFaqs: ConciergeFaqDTO[] = [
   {
     id: 1,
@@ -139,7 +126,6 @@ test('normalizeText and parseBudgetINR parse English, Hinglish and Gujarati budg
 test('offline concierge matches products, excludes out-of-stock, and respects budget', () => {
   const ctx = {
     products: sampleProducts,
-    coupons: sampleCoupons,
     faqs: sampleFaqs,
     settings: baseSettings,
     lang: 'en' as const,
@@ -152,10 +138,9 @@ test('offline concierge matches products, excludes out-of-stock, and respects bu
   assert.equal(roseRes.productIds.includes(3), false);
 });
 
-test('offline concierge handles FAQ, coupons, delivery, tracking in EN/HI/GU, and fallback', () => {
+test('offline concierge handles FAQ, offer replies, delivery, tracking in EN/HI/GU, and fallback', () => {
   const faqHi = respondOfflineConcierge('attar kitne ghante tikta hai', {
     products: sampleProducts,
-    coupons: sampleCoupons,
     faqs: sampleFaqs,
     settings: baseSettings,
     lang: 'hi',
@@ -165,7 +150,6 @@ test('offline concierge handles FAQ, coupons, delivery, tracking in EN/HI/GU, an
 
   const faqGu = respondOfflineConcierge('ketla kalak last kare', {
     products: sampleProducts,
-    coupons: sampleCoupons,
     faqs: sampleFaqs,
     settings: baseSettings,
     lang: 'gu',
@@ -173,19 +157,17 @@ test('offline concierge handles FAQ, coupons, delivery, tracking in EN/HI/GU, an
   assert.equal(faqGu.intent, 'faq');
   assert.match(faqGu.text, /8-12/);
 
-  const couponRes = respondOfflineConcierge('any offer or coupon code?', {
+  const offerRes = respondOfflineConcierge('any offer or coupon code?', {
     products: sampleProducts,
-    coupons: sampleCoupons,
     faqs: sampleFaqs,
     settings: baseSettings,
     lang: 'en',
   });
-  assert.equal(couponRes.intent, 'coupon');
-  assert.match(couponRes.text, /WELCOME10/);
+  assert.equal(offerRes.intent, 'offer');
+  assert.match(offerRes.text, /do not use coupon codes/i);
 
   const trackRes = respondOfflineConcierge('મારો ઓર્ડર ટ્રેક કરો', {
     products: sampleProducts,
-    coupons: sampleCoupons,
     faqs: sampleFaqs,
     settings: baseSettings,
     lang: 'gu',
@@ -194,7 +176,6 @@ test('offline concierge handles FAQ, coupons, delivery, tracking in EN/HI/GU, an
 
   const deliveryRes = respondOfflineConcierge('delivery time for 395003?', {
     products: sampleProducts,
-    coupons: sampleCoupons,
     faqs: sampleFaqs,
     settings: baseSettings,
     lang: 'en',
@@ -204,7 +185,6 @@ test('offline concierge handles FAQ, coupons, delivery, tracking in EN/HI/GU, an
 
   const fallbackRes = respondOfflineConcierge('tell me a joke about penguins', {
     products: sampleProducts,
-    coupons: sampleCoupons,
     faqs: sampleFaqs,
     settings: baseSettings,
     lang: 'en',

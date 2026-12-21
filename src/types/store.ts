@@ -35,6 +35,11 @@ export interface ReviewDTO {
   createdAt: string;
 }
 
+export interface LatestReviewDTO extends ReviewDTO {
+  productName: string;
+  productSlug: string;
+}
+
 export interface ProductDTO {
   id: number;
   name: string;
@@ -47,6 +52,7 @@ export interface ProductDTO {
   topNotes: string;
   middleNotes: string;
   baseNotes: string;
+  longevity?: string;
   discountPercent: number;
   isFeatured: boolean;
   isBestSeller: boolean;
@@ -56,21 +62,6 @@ export interface ProductDTO {
   images: ProductImageDTO[];
   variants: ProductVariantDTO[];
   reviews: ReviewDTO[];
-}
-
-export interface CouponDTO {
-  id: number;
-  code: string;
-  description: string;
-  discountType: 'percent' | 'flat';
-  discountValue: number;
-  minOrderAmount: number;
-  maxDiscount: number;
-  usageLimit?: number | null;
-  usedCount?: number;
-  expiresAt?: string | null;
-  onePerPhone?: boolean;
-  isActive: boolean;
 }
 
 export interface AbandonedCartDTO {
@@ -131,6 +122,16 @@ export interface ShopSettingsDTO {
   instagramUrl?: string;
   facebookUrl?: string;
   youtubeUrl?: string;
+  whyPoint1Title?: string;
+  whyPoint1Body?: string;
+  whyPoint2Title?: string;
+  whyPoint2Body?: string;
+  whyPoint3Title?: string;
+  whyPoint3Body?: string;
+  aboutTitle?: string;
+  aboutBody?: string;
+  aboutLocation?: string;
+  aboutImageUrl?: string;
   upiId: string;
   upiQrImageUrl?: string;
   razorpayEnabled: boolean;
@@ -158,6 +159,7 @@ export interface CartItem {
   imageUrl: string;
   quantity: number;
   maxStock: number;
+  testerVial?: string;
 }
 
 export interface OrderItemDTO {

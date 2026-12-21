@@ -1,38 +1,42 @@
-import { useEffect } from 'react';
+import { useRef } from 'react';
 import { ShoppingBag, X } from 'lucide-react';
 import { formatINR } from '../lib/imageUtils';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import type { ProductDTO, ProductVariantDTO } from '../types/store';
 
 interface CompareModalProps {
   products: ProductDTO[];
   onClose: () => void;
   onRemove: (productId: number) => void;
-  onAddToCart: (product: ProductDTO, variant: ProductVariantDTO, qty: number) => void;
+  onAddToCart: (
+    product: ProductDTO,
+    variant: ProductVariantDTO,
+    qty: number,
+    sourceEl?: HTMLElement | null,
+  ) => void;
 }
 
 export function CompareModal({ products, onClose, onRemove, onAddToCart }: CompareModalProps) {
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, true, onClose);
 
   return (
     <div
       className="fixed inset-0 z-50 bg-[#0B0E0D]/70 backdrop-blur-sm overflow-y-auto p-4 flex items-center justify-center"
       role="dialog"
       aria-modal="true"
+      aria-labelledby="compare-modal-title"
       onClick={onClose}
     >
       <div
-        className="modal-enter bg-[#F9F6F0] border border-[#141715]/15 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="modal-enter bg-[#F9F6F0] border border-[#141715]/15 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-6 py-4 bg-[#FFFFFF] border-b border-[#141715]/10 flex items-center justify-between">
           <div>
-            <h2 className="font-display text-2xl font-semibold text-[#141715]">
+            <h2 id="compare-modal-title" className="font-display text-2xl font-semibold text-[#141715]">
               Fragrance & Size Comparison
             </h2>
             <p className="text-xs text-[#141715]/60">
@@ -43,7 +47,7 @@ export function CompareModal({ products, onClose, onRemove, onAddToCart }: Compa
             type="button"
             onClick={onClose}
             aria-label="Close comparison"
-            className="p-2 rounded-lg text-[#141715]/70 hover:bg-[#141715]/5 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#141715]/70 hover:bg-[#141715]/5 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -142,8 +146,8 @@ export function CompareModal({ products, onClose, onRemove, onAddToCart }: Compa
                         {v && (
                           <button
                             type="button"
-                            onClick={() => onAddToCart(p, v, 1)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-lg hover:bg-[#092A20] cursor-pointer tabular-nums"
+                            onClick={(e) => onAddToCart(p, v, 1, e.currentTarget)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-lg hover:bg-[#092A20] transition-transform active:scale-95 cursor-pointer tabular-nums"
                           >
                             <ShoppingBag className="w-3.5 h-3.5" />
                             <span>Add {v.sizeLabel} · {formatINR(v.price)}</span>

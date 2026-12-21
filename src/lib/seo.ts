@@ -209,11 +209,13 @@ export function buildSitemapXml(params: {
   base: string;
   products: SitemapProductInput[];
   policyPaths?: string[];
+  contentPaths?: string[];
   shopName?: string;
 }): string {
   const cleanBase = params.base.replace(/\/+$/, '');
   const safeBase = escapeXml(cleanBase);
   const policyPaths = params.policyPaths ?? ['/privacy', '/refund', '/shipping', '/terms'];
+  const contentPaths = params.contentPaths ?? ['/about', '/blog'];
   const shopName = params.shopName || 'Al-Hafiz Perfume';
 
   const entries: string[] = [];
@@ -228,6 +230,17 @@ export function buildSitemapXml(params: {
       `<image:image><image:loc>${defaultOgLoc}</image:loc><image:title>${escapeXml(shopName)}</image:title></image:image>` +
     `</url>`,
   );
+
+  // About & Blog pages
+  for (const c of contentPaths) {
+    entries.push(
+      `<url>` +
+        `<loc>${safeBase}${escapeXml(c)}</loc>` +
+        `<changefreq>monthly</changefreq>` +
+        `<priority>${c === '/about' ? '0.6' : '0.7'}</priority>` +
+      `</url>`,
+    );
+  }
 
   // Policy pages
   for (const p of policyPaths) {

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type Request, type Response } from 'express';
 import Razorpay from 'razorpay';
-import { and, asc, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   abandonedCarts,
@@ -13,7 +13,6 @@ import {
   categories,
   communityPosts,
   conciergeFaqs,
-  coupons,
   customers,
   inventoryLogs,
   newsletterSubscribers,
@@ -33,7 +32,11 @@ import {
   transcribeShopkeeperVoice,
   translateProductCopy,
 } from './src/lib/gemini.ts';
-import { calculateOrderTotals, evaluateCouponDiscount } from './src/lib/storeLogic.ts';
+import { BLOG_POSTS, getBlogPostBySlug } from './src/data/blogPosts.ts';
+import {
+  calculateOrderTotals,
+  lookupIndianPincodeLocation,
+} from './src/lib/storeLogic.ts';
 import {
   buildDefaultOgImageUrl,
   buildProductOgImageUrl,
@@ -54,7 +57,7 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const OWNER_EMAIL = 'thakormaaz9@gmail.com';
+const OWNER_EMAIL = (process.env.OWNER_EMAIL || 'thakormaaz@gmail.com').trim().toLowerCase();
 const ALLOWED_ORDER_STATUSES = [
   'Pending',
   'Confirmed',
@@ -172,7 +175,7 @@ async function resolveAdminUser(req: AuthRequest) {
   const email = (req.user!.email ?? '').trim().toLowerCase();
   const displayName = (req.user!.name as string | undefined) || email.split('@')[0] || 'Store Owner';
 
-  // Strict single-owner storefront lock: only verified thakormaaz9@gmail.com is allowed.
+  // Strict single-owner storefront lock: only verified OWNER_EMAIL is allowed.
   if (email !== OWNER_EMAIL || req.user!.email_verified !== true) {
     return null;
   }
@@ -221,7 +224,7 @@ const requireAdmin = async (req: AuthRequest, res: Response, next: express.NextF
     const admin = await resolveAdminUser(req);
     if (!admin) {
       res.status(403).json({
-        error: 'Access denied. Admin access is strictly restricted to the verified owner email (thakormaaz9@gmail.com).',
+        error: `Access denied. Admin access is strictly restricted to the verified owner email (${OWNER_EMAIL}).`,
       });
       return;
     }
@@ -378,11 +381,22 @@ function replaceSeoHeadTags(templateHtml: string, injectedTags: string): string 
     .replace('</head>', `    ${injectedTags}\n  </head>`);
 }
 
+function cleanProductImageUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  if (parseDataImageUri(s, 5 * 1024 * 1024)) return s;
+  if (resolveLocalImageFilename(s)) return s;
+  if (s.length <= 500 && /^\/assets\/[a-zA-Z0-9/_.-]+$/.test(s) && !s.includes('..')) return s;
+  if (s.length <= 1000 && isSafeHttpUrl(s)) return s;
+  return null;
+}
+
 async function injectSeoMeta(
   templateHtml: string,
   reqPath: string,
   originUrl: string,
-): Promise<string> {
+): Promise<{ html: string; notFound: boolean }> {
   const base = resolveSiteOrigin(originUrl, process.env.APP_URL);
   const cleanPath = reqPath.split('?')[0];
   const defaultOgUrl = base ? buildDefaultOgImageUrl(base) : '/api/og/default';
@@ -409,28 +423,28 @@ async function injectSeoMeta(
         ogImageMime: defaultImg?.mimeType ?? 'image/webp',
         ogImageDims: defaultImg?.dimensions ?? null,
       });
-      return replaceSeoHeadTags(templateHtml, tags);
+      return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
     } catch {
-      return templateHtml;
+      return { html: templateHtml, notFound: false };
     }
   }
 
   const policyMeta: Record<string, { title: string; desc: string }> = {
     '/privacy': {
       title: 'Privacy Policy — Al-Hafiz Perfume',
-      desc: 'How Al-Hafiz Perfume handles customer contact and delivery details.',
+      desc: 'How Al-Hafiz Perfume collects, protects, and handles customer data in compliance with the DPDP Act, 2023.',
     },
     '/refund': {
-      title: 'Refund & Cancellation Policy — Al-Hafiz Perfume',
-      desc: 'Return, replacement, and refund policy for Al-Hafiz Perfume attar orders.',
+      title: 'Refund, Return & Cancellation Policy — Al-Hafiz Perfume',
+      desc: 'Pre-dispatch cancellations, 48-hour damaged/wrong item claims, and 5–7 business day refund timelines at Al-Hafiz Perfume.',
     },
     '/shipping': {
-      title: 'Shipping Policy — Al-Hafiz Perfume',
-      desc: 'Dispatch timelines, delivery estimates, and tracking details across India.',
+      title: 'Shipping & Delivery Policy — Al-Hafiz Perfume',
+      desc: 'Pan-India dispatch timelines, transit estimates, shipping charges, and live order tracking at Al-Hafiz Perfume.',
     },
     '/terms': {
       title: 'Terms & Conditions — Al-Hafiz Perfume',
-      desc: 'Terms of service governing orders placed with Al-Hafiz Perfume.',
+      desc: 'Terms of service, product safety notices, pricing, jurisdiction, and grievance redressal for Al-Hafiz Perfume.',
     },
   };
 
@@ -448,17 +462,82 @@ async function injectSeoMeta(
       ogImageMime: defaultImg?.mimeType ?? 'image/webp',
       ogImageDims: defaultImg?.dimensions ?? null,
     });
-    return replaceSeoHeadTags(templateHtml, tags);
+    return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
+  }
+
+  if (cleanPath === '/about') {
+    const url = base ? `${base}/about` : '';
+    const tags = buildMetaHeadTags({
+      title: 'About — Al-Hafiz Perfume',
+      desc: 'Learn about Al-Hafiz Perfume, our alcohol-free attar oils, and how to reach our store.',
+      siteName: 'Al-Hafiz Perfume',
+      url,
+      ogType: 'website',
+      ogImage: defaultOgUrl,
+      ogImageAlt: 'About Al-Hafiz Perfume',
+      ogImageMime: defaultImg?.mimeType ?? 'image/webp',
+      ogImageDims: defaultImg?.dimensions ?? null,
+    });
+    return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
+  }
+
+  if (cleanPath === '/blog' || cleanPath === '/blog/') {
+    const url = base ? `${base}/blog` : '';
+    const tags = buildMetaHeadTags({
+      title: 'Attar Journal — Al-Hafiz Perfume',
+      desc: 'Practical guides on how to wear attar, choosing between oud and musk, and caring for perfume oils.',
+      siteName: 'Al-Hafiz Perfume',
+      url,
+      ogType: 'website',
+      ogImage: defaultOgUrl,
+      ogImageAlt: 'Al-Hafiz Perfume Attar Journal',
+      ogImageMime: defaultImg?.mimeType ?? 'image/webp',
+      ogImageDims: defaultImg?.dimensions ?? null,
+    });
+    return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
+  }
+
+  const blogMatch = cleanPath.match(/^\/blog\/([^/]+)\/?$/);
+  if (blogMatch) {
+    const post = getBlogPostBySlug(decodeURIComponent(blogMatch[1]));
+    if (post) {
+      const url = base ? `${base}/blog/${encodeURIComponent(post.slug)}` : '';
+      const tags = buildMetaHeadTags({
+        title: `${post.title} — Al-Hafiz Perfume`,
+        desc: post.description.slice(0, 155),
+        siteName: 'Al-Hafiz Perfume',
+        url,
+        ogType: 'website',
+        ogImage: defaultOgUrl,
+        ogImageAlt: post.title,
+        ogImageMime: defaultImg?.mimeType ?? 'image/webp',
+        ogImageDims: defaultImg?.dimensions ?? null,
+      });
+      return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
+    }
+    return {
+      html: replaceSeoHeadTags(
+        templateHtml,
+        `<title>Article Not Found — Al-Hafiz Perfume</title>\n    <meta name="robots" content="noindex" />`,
+      ),
+      notFound: true,
+    };
   }
 
   const productMatch = cleanPath.match(/^\/product\/([^/]+)\/?$/);
-  if (!productMatch) return templateHtml;
+  if (!productMatch) return { html: templateHtml, notFound: false };
 
   let slug = productMatch[1];
   try {
     slug = decodeURIComponent(productMatch[1]);
   } catch {
-    return templateHtml;
+    return {
+      html: replaceSeoHeadTags(
+        templateHtml,
+        `<title>Product Not Found — Al-Hafiz Perfume</title>\n    <meta name="robots" content="noindex" />`,
+      ),
+      notFound: true,
+    };
   }
 
   try {
@@ -468,7 +547,15 @@ async function injectSeoMeta(
       .from(products)
       .where(and(eq(products.slug, slug), eq(products.isActive, true)))
       .limit(1);
-    if (!prod) return templateHtml;
+    if (!prod) {
+      return {
+        html: replaceSeoHeadTags(
+          templateHtml,
+          `<title>Product Not Found — Al-Hafiz Perfume</title>\n    <meta name="robots" content="noindex" />`,
+        ),
+        notFound: true,
+      };
+    }
 
     const [imgs, vars, settingsRows] = await Promise.all([
       db.select().from(productImages).where(eq(productImages.productId, prod.id)).orderBy(asc(productImages.sortOrder)),
@@ -533,15 +620,16 @@ async function injectSeoMeta(
       productInStock: inStock,
       jsonLd,
     });
-    return replaceSeoHeadTags(templateHtml, tags);
+    return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
   } catch (err) {
     console.error('SEO meta injection error:', err);
-    return templateHtml;
+    return { html: templateHtml, notFound: false };
   }
 }
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
   // Defensive security headers (iframe-compatible for AI Studio preview)
@@ -806,7 +894,15 @@ async function startServer() {
     },
   );
 
-  app.use(express.json({ limit: '15mb' }));
+  // Scope larger JSON limits only to admin/AI upload routes; keep public routes tight.
+  app.use(['/api/admin', '/api/ai'], express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '100kb' }));
+
+  app.get('/favicon.ico', (_req, res) => {
+    res.setHeader('Content-Type', 'image/svg+xml');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(path.resolve(__dirname, 'public', 'favicon.svg'));
+  });
 
   // Dedicated Open Graph image endpoints (works in dev & prod, including base64 uploads)
   app.get('/api/og/default', async (_req, res) => {
@@ -931,6 +1027,7 @@ async function startServer() {
       const xml = buildSitemapXml({
         base,
         shopName: settingsRows[0]?.shopName || 'Al-Hafiz Perfume',
+        contentPaths: ['/about', '/blog', ...BLOG_POSTS.map((post) => `/blog/${post.slug}`)],
         products: activeProds.map((p) => ({
           slug: p.slug,
           name: p.name,
@@ -967,10 +1064,9 @@ async function startServer() {
       }
 
       await ensureSeeded();
-      const [settingsRows, allCats, activeCoupons, posts, activeFaqs] = await Promise.all([
+      const [settingsRows, allCats, posts, activeFaqs, salesRows, approvedReviewsRows] = await Promise.all([
         db.select().from(shopSettings).limit(1),
         db.select().from(categories).orderBy(asc(categories.displayOrder), asc(categories.id)),
-        db.select().from(coupons).where(eq(coupons.isActive, true)).orderBy(asc(coupons.id)),
         db
           .select()
           .from(communityPosts)
@@ -981,14 +1077,49 @@ async function startServer() {
           .from(conciergeFaqs)
           .where(eq(conciergeFaqs.isActive, true))
           .orderBy(asc(conciergeFaqs.sortOrder), asc(conciergeFaqs.id)),
+        db
+          .select({
+            productId: orderItems.productId,
+            qtySold: sql<number>`COALESCE(SUM(${orderItems.quantity}), 0)::int`,
+          })
+          .from(orderItems)
+          .innerJoin(orders, eq(orderItems.orderId, orders.id))
+          .where(ne(orders.orderStatus, 'Cancelled'))
+          .groupBy(orderItems.productId)
+          .orderBy(desc(sql`COALESCE(SUM(${orderItems.quantity}), 0)`))
+          .limit(12),
+        db
+          .select()
+          .from(reviews)
+          .where(eq(reviews.isApproved, true))
+          .orderBy(desc(reviews.createdAt))
+          .limit(6),
       ]);
       const hydratedProducts = await getHydratedProducts(false, allCats);
+      const activeProductById = new Map(hydratedProducts.map((p) => [p.id, p]));
+      const bestSellerProductIds = salesRows
+        .map((r) => r.productId)
+        .filter((id): id is number => typeof id === 'number' && activeProductById.has(id))
+        .slice(0, 4);
+
+      const latestReviews = approvedReviewsRows
+        .map((r) => {
+          const prod = activeProductById.get(r.productId);
+          return {
+            ...r,
+            createdAt: r.createdAt.toISOString(),
+            productName: prod?.name ?? 'Attar Oil',
+            productSlug: prod?.slug ?? '',
+          };
+        })
+        .slice(0, 3);
 
       const payload = {
         settings: settingsRows[0],
         categories: allCats,
         products: hydratedProducts,
-        coupons: activeCoupons,
+        bestSellerProductIds,
+        latestReviews,
         faqs: activeFaqs.map((f) => ({
           id: f.id,
           keywords: f.keywords,
@@ -1009,6 +1140,22 @@ async function startServer() {
       console.error('Failed to load storefront:', error);
       res.status(500).json({ error: 'Unable to load storefront catalog. Please refresh.' });
     }
+  });
+
+  // Indian Pincode -> City/State lookup for faster mobile checkout
+  app.get('/api/pincode/:pin', (req, res) => {
+    const pin = String(req.params.pin || '').replace(/\D/g, '');
+    if (!/^\d{6}$/.test(pin) || pin.startsWith('0')) {
+      res.status(400).json({ error: 'Enter a valid 6-digit Indian pincode.' });
+      return;
+    }
+    const match = lookupIndianPincodeLocation(pin);
+    if (!match) {
+      res.status(404).json({ error: 'Pincode location not found. Please type your city and state.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.json({ pincode: pin, city: match.city, state: match.state });
   });
 
   // Early Abandoned-Cart Capture (for WhatsApp recovery of incomplete checkouts)
@@ -1060,56 +1207,6 @@ async function startServer() {
     }
   });
 
-  // Validate Coupon (checks active state, expiry, usage cap, min order, and optional one-per-phone)
-  app.post('/api/coupons/validate', rateLimit('coupons-validate', 30), async (req, res) => {
-    try {
-      const code = String(req.body?.code ?? '').trim().toUpperCase();
-      const subtotal = Math.max(0, Number(req.body?.subtotal ?? 0));
-      const phoneDigits = String(req.body?.customerPhone ?? '').replace(/\D/g, '').slice(-10);
-      if (!code) {
-        res.status(400).json({ error: 'Please enter a coupon code.' });
-        return;
-      }
-
-      const [coupon] = await db.select().from(coupons).where(eq(coupons.code, code));
-      if (!coupon) {
-        res.status(404).json({ error: 'This coupon code is invalid or inactive.' });
-        return;
-      }
-
-      const check = evaluateCouponDiscount(coupon, subtotal);
-      if (!check.valid) {
-        res.status(400).json({ error: check.error });
-        return;
-      }
-
-      if (coupon.onePerPhone && phoneDigits.length === 10) {
-        const prior = await db
-          .select({ id: orders.id, customerPhone: orders.customerPhone })
-          .from(orders)
-          .where(eq(orders.couponCode, coupon.code));
-        const usedByPhone = prior.some(
-          (o) =>
-            o.customerPhone.replace(/\D/g, '').slice(-10) === phoneDigits,
-        );
-        if (usedByPhone) {
-          res.status(400).json({ error: `Coupon ${coupon.code} can only be used once per mobile number.` });
-          return;
-        }
-      }
-
-      res.json({
-        valid: true,
-        code: coupon.code,
-        discountAmount: check.discountAmount,
-        description: coupon.description,
-      });
-    } catch (error) {
-      console.error('Coupon validation error:', error);
-      res.status(500).json({ error: 'Unable to validate coupon right now.' });
-    }
-  });
-
   // Guest Checkout (Server-side pricing & atomic stock decrement)
   app.post('/api/orders', rateLimit('orders-create', 20), async (req, res) => {
     try {
@@ -1121,14 +1218,19 @@ async function startServer() {
       const city = String(body.city ?? '').trim();
       const state = String(body.state ?? '').trim();
       const pincode = String(body.pincode ?? '').trim();
-      const orderNotes = String(body.orderNotes ?? '').trim().slice(0, 500);
+      const giftWrapEnabled = Boolean(body.giftWrapEnabled);
+      const rawOrderNotes = String(body.orderNotes ?? '').trim();
+      const orderNotes = (
+        giftWrapEnabled && !rawOrderNotes.includes('[Luxury Velvet Gift-Wrap')
+          ? [`[Luxury Velvet Gift-Wrap (+₹100)]`, rawOrderNotes].filter(Boolean).join('\n')
+          : rawOrderNotes
+      ).slice(0, 500);
       const paymentMethodRaw = String(body.paymentMethod ?? 'RAZORPAY').toUpperCase();
       const paymentMethod =
         paymentMethodRaw === 'UPI' || paymentMethodRaw === 'RAZORPAY' || paymentMethodRaw === 'COD'
           ? paymentMethodRaw
           : 'RAZORPAY';
       const upiReference = String(body.upiReference ?? '').trim().slice(0, 120);
-      const couponCodeInput = String(body.couponCode ?? '').trim().toUpperCase();
       const rawItems = Array.isArray(body.items) ? body.items : [];
 
       if (!customerName || !deliveryAddress || !city || !state) {
@@ -1244,52 +1346,15 @@ async function startServer() {
           });
         }
 
-        let discountAmount = 0;
-        let appliedCouponCode = '';
-        if (couponCodeInput) {
-          const [coupon] = await tx.select().from(coupons).where(eq(coupons.code, couponCodeInput));
-          if (coupon) {
-            const evalRes = evaluateCouponDiscount(coupon, subtotal);
-            let allowed = evalRes.valid;
-            if (allowed && coupon.onePerPhone) {
-              const last10 = customerPhone.replace(/\D/g, '').slice(-10);
-              const prior = await tx
-                .select({ customerPhone: orders.customerPhone, orderStatus: orders.orderStatus })
-                .from(orders)
-                .where(eq(orders.couponCode, coupon.code));
-              if (
-                prior.some(
-                  (o) =>
-                    o.orderStatus !== 'Cancelled' &&
-                    o.customerPhone.replace(/\D/g, '').slice(-10) === last10,
-                )
-              ) {
-                allowed = false;
-              }
-            }
-            if (allowed && evalRes.valid) {
-              const [bumped] = await tx
-                .update(coupons)
-                .set({ usedCount: sql`${coupons.usedCount} + 1` })
-                .where(
-                  coupon.usageLimit && coupon.usageLimit > 0
-                    ? and(eq(coupons.id, coupon.id), lt(coupons.usedCount, coupon.usageLimit))
-                    : eq(coupons.id, coupon.id),
-                )
-                .returning({ id: coupons.id });
-              if (bumped) {
-                discountAmount = evalRes.discountAmount;
-                appliedCouponCode = coupon.code;
-              }
-            }
-          }
-        }
+        const discountAmount = 0;
+        const appliedCouponCode = '';
 
         const totals = calculateOrderTotals({
           subtotal,
           discountAmount,
           freeDeliveryThreshold: settingsRow?.freeDeliveryThreshold ?? 0,
-          standardDeliveryCharge: settingsRow?.standardDeliveryCharge ?? 80,
+          standardDeliveryCharge: settingsRow?.standardDeliveryCharge ?? 100,
+          giftWrapEnabled,
         });
         const deliveryCharge = totals.deliveryCharge;
         const totalAmount = totals.totalAmount;
@@ -1303,7 +1368,11 @@ async function startServer() {
             .where(and(eq(abandonedCarts.customerPhone, normalizedPhone), eq(abandonedCarts.status, 'open')));
         }
 
-        const existingCust = await tx.select().from(customers).where(eq(customers.phone, customerPhone));
+        const phoneTail10 = normalizedPhone.length >= 10 ? normalizedPhone.slice(-10) : normalizedPhone;
+        const existingCust = await tx
+          .select()
+          .from(customers)
+          .where(sql`RIGHT(REGEXP_REPLACE(${customers.phone}, '\\D', '', 'g'), 10) = ${phoneTail10}`);
         let customerId: number;
         if (existingCust.length > 0) {
           customerId = existingCust[0].id;
@@ -1645,8 +1714,8 @@ async function startServer() {
     try {
       const code = String(req.query.code ?? '').trim().toUpperCase();
       const phone = String(req.query.phone ?? '').replace(/\D/g, '');
-      if (!code || phone.length < 6) {
-        res.status(400).json({ error: 'Provide both Order ID and at least 6 digits of your mobile number.' });
+      if (!code || phone.length < 10) {
+        res.status(400).json({ error: 'Provide both Order ID and your 10-digit mobile number.' });
         return;
       }
 
@@ -1654,9 +1723,8 @@ async function startServer() {
       const storedDigits = ord?.customerPhone.replace(/\D/g, '') ?? '';
       const phoneMatches =
         Boolean(ord) &&
-        (phone.length >= 10
-          ? storedDigits.slice(-10) === phone.slice(-10)
-          : storedDigits.slice(-6) === phone.slice(-6));
+        storedDigits.length >= 10 &&
+        storedDigits.slice(-10) === phone.slice(-10);
 
       if (!ord || !phoneMatches) {
         res.status(404).json({ error: 'No matching order found for those details.' });
@@ -1793,7 +1861,6 @@ async function startServer() {
         allProducts,
         allOrders,
         allOrderItems,
-        allCoupons,
         allReviews,
         allPosts,
         allCustomers,
@@ -1807,7 +1874,6 @@ async function startServer() {
         getHydratedProducts(true),
         db.select().from(orders).orderBy(desc(orders.createdAt)),
         db.select().from(orderItems),
-        db.select().from(coupons).orderBy(desc(coupons.id)),
         db.select().from(reviews).orderBy(desc(reviews.createdAt)),
         db.select().from(communityPosts).orderBy(desc(communityPosts.createdAt)),
         db.select().from(customers).orderBy(desc(customers.totalSpent)),
@@ -1830,10 +1896,6 @@ async function startServer() {
         categories: allCats,
         products: allProducts,
         orders: hydratedOrders,
-        coupons: allCoupons.map((c) => ({
-          ...c,
-          expiresAt: c.expiresAt ? c.expiresAt.toISOString() : null,
-        })),
         reviews: allReviews.map((r) => ({ ...r, createdAt: r.createdAt.toISOString() })),
         communityPosts: allPosts.map((p) => ({ ...p, createdAt: p.createdAt.toISOString() })),
         customers: allCustomers.map((c) => ({ ...c, createdAt: c.createdAt.toISOString() })),
@@ -1992,6 +2054,7 @@ async function startServer() {
             topNotes: String(body.topNotes ?? ''),
             middleNotes: String(body.middleNotes ?? ''),
             baseNotes: String(body.baseNotes ?? ''),
+            longevity: String(body.longevity ?? '').trim().slice(0, 80),
             discountPercent: Math.max(0, Math.min(80, Number(body.discountPercent) || 0)),
             isFeatured: Boolean(body.isFeatured),
             isBestSeller: Boolean(body.isBestSeller),
@@ -2002,7 +2065,8 @@ async function startServer() {
           .returning();
 
         const cleanImages = imagesInput
-          .filter((img: unknown) => typeof img === 'string' && img.length > 0)
+          .map((img: unknown) => cleanProductImageUrl(img))
+          .filter((url: string | null): url is string => Boolean(url))
           .slice(0, 6);
 
         if (cleanImages.length === 0) {
@@ -2063,6 +2127,7 @@ async function startServer() {
             topNotes: String(body.topNotes ?? ''),
             middleNotes: String(body.middleNotes ?? ''),
             baseNotes: String(body.baseNotes ?? ''),
+            longevity: String(body.longevity ?? '').trim().slice(0, 80),
             discountPercent: Math.max(0, Math.min(80, Number(body.discountPercent) || 0)),
             isFeatured: Boolean(body.isFeatured),
             isBestSeller: Boolean(body.isBestSeller),
@@ -2074,15 +2139,21 @@ async function startServer() {
           .where(eq(products.id, id));
 
         if (Array.isArray(body.images) && body.images.length > 0) {
-          await tx.delete(productImages).where(eq(productImages.productId, id));
-          await tx.insert(productImages).values(
-            body.images.slice(0, 6).map((url: string, idx: number) => ({
-              productId: id,
-              url,
-              altText: name,
-              sortOrder: idx,
-            })),
-          );
+          const cleanImages = body.images
+            .map((img: unknown) => cleanProductImageUrl(img))
+            .filter((url: string | null): url is string => Boolean(url))
+            .slice(0, 6);
+          if (cleanImages.length > 0) {
+            await tx.delete(productImages).where(eq(productImages.productId, id));
+            await tx.insert(productImages).values(
+              cleanImages.map((url: string, idx: number) => ({
+                productId: id,
+                url,
+                altText: name,
+                sortOrder: idx,
+              })),
+            );
+          }
         }
 
         if (Array.isArray(body.variants) && body.variants.length > 0) {
@@ -2131,6 +2202,7 @@ async function startServer() {
           topNotes: orig.topNotes,
           middleNotes: orig.middleNotes,
           baseNotes: orig.baseNotes,
+          longevity: orig.longevity,
           discountPercent: orig.discountPercent,
           isFeatured: false,
           isBestSeller: false,
@@ -2401,73 +2473,6 @@ async function startServer() {
     }
   });
 
-  // Coupons CRUD
-  app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
-    try {
-      const code = String(req.body?.code ?? '').trim().toUpperCase();
-      const discountType = req.body?.discountType === 'flat' ? 'flat' : 'percent';
-      const discountValue = Math.max(1, Math.round(Number(req.body?.discountValue) || 10));
-      const minOrderAmount = Math.max(0, Math.round(Number(req.body?.minOrderAmount) || 0));
-      const maxDiscount = Math.max(50, Math.round(Number(req.body?.maxDiscount) || 2000));
-      const description = String(req.body?.description ?? '').trim();
-      const usageLimitRaw = Number(req.body?.usageLimit);
-      const usageLimit = Number.isInteger(usageLimitRaw) && usageLimitRaw > 0 ? usageLimitRaw : null;
-      const expiresAtRaw = String(req.body?.expiresAt ?? '').trim();
-      const expiresAt = expiresAtRaw ? new Date(`${expiresAtRaw}T23:59:59Z`) : null;
-      const onePerPhone = Boolean(req.body?.onePerPhone);
-
-      if (!code) {
-        res.status(400).json({ error: 'Coupon code is required.' });
-        return;
-      }
-
-      const [created] = await db
-        .insert(coupons)
-        .values({
-          code,
-          description,
-          discountType,
-          discountValue,
-          minOrderAmount,
-          maxDiscount,
-          usageLimit,
-          expiresAt: expiresAt && Number.isFinite(expiresAt.getTime()) ? expiresAt : null,
-          onePerPhone,
-          isActive: true,
-        })
-        .returning();
-      invalidateStorefrontCache();
-      res.status(201).json({
-        coupon: { ...created, expiresAt: created.expiresAt ? created.expiresAt.toISOString() : null },
-      });
-    } catch (error) {
-      console.error('Create coupon error:', error);
-      res.status(500).json({ error: 'Unable to create coupon. Code may already exist.' });
-    }
-  });
-
-  app.patch('/api/admin/coupons/:id', requireAuth, requireAdmin, async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      await db.update(coupons).set({ isActive: Boolean(req.body?.isActive) }).where(eq(coupons.id, id));
-      res.json({ updated: true });
-    } catch (error) {
-      console.error('Toggle coupon error:', error);
-      res.status(500).json({ error: 'Unable to update coupon.' });
-    }
-  });
-
-  app.delete('/api/admin/coupons/:id', requireAuth, requireAdmin, async (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      await db.delete(coupons).where(eq(coupons.id, id));
-      res.json({ deleted: true });
-    } catch (error) {
-      console.error('Delete coupon error:', error);
-      res.status(500).json({ error: 'Unable to delete coupon.' });
-    }
-  });
-
   // Reviews Moderation
   app.patch('/api/admin/reviews/:id', requireAuth, requireAdmin, async (req, res) => {
     try {
@@ -2663,6 +2668,7 @@ async function startServer() {
         const s = String(val ?? '').trim();
         if (!s) return '';
         if (parseDataImageUri(s, 3 * 1024 * 1024)) return s;
+        if (s.length <= 500 && /^\/assets\/[a-zA-Z0-9/_.-]+$/.test(s) && !s.includes('..')) return s;
         if (s.length <= 500 && isSafeHttpUrl(s)) return s;
         return fallback;
       };
@@ -2703,6 +2709,16 @@ async function startServer() {
           instagramUrl: cleanSocialUrl(body.instagramUrl, existing.instagramUrl),
           facebookUrl: cleanSocialUrl(body.facebookUrl, existing.facebookUrl),
           youtubeUrl: cleanSocialUrl(body.youtubeUrl, existing.youtubeUrl),
+          whyPoint1Title: cleanText(body.whyPoint1Title, existing.whyPoint1Title, 80),
+          whyPoint1Body: cleanText(body.whyPoint1Body, existing.whyPoint1Body, 220),
+          whyPoint2Title: cleanText(body.whyPoint2Title, existing.whyPoint2Title, 80),
+          whyPoint2Body: cleanText(body.whyPoint2Body, existing.whyPoint2Body, 220),
+          whyPoint3Title: cleanText(body.whyPoint3Title, existing.whyPoint3Title, 80),
+          whyPoint3Body: cleanText(body.whyPoint3Body, existing.whyPoint3Body, 220),
+          aboutTitle: cleanText(body.aboutTitle, existing.aboutTitle, 120),
+          aboutBody: cleanText(body.aboutBody, existing.aboutBody, 2000),
+          aboutLocation: cleanText(body.aboutLocation, existing.aboutLocation, 160),
+          aboutImageUrl: cleanQrImage(body.aboutImageUrl, existing.aboutImageUrl),
           upiId: cleanText(body.upiId, existing.upiId, 120),
           upiQrImageUrl: cleanQrImage(body.upiQrImageUrl, existing.upiQrImageUrl),
           razorpayEnabled: typeof body.razorpayEnabled === 'boolean' ? body.razorpayEnabled : existing.razorpayEnabled,
@@ -2753,7 +2769,7 @@ async function startServer() {
 
   // Vite Middleware (Dev) or Static Assets (Prod) with SEO meta injection for /, /product/:slug & policy routes
   const isProd = process.env.NODE_ENV === 'production';
-  const seoRoutes = ['/', '/product/:slug', '/privacy', '/refund', '/shipping', '/terms'];
+  const seoRoutes = ['/', '/product/:slug', '/about', '/blog', '/blog/:slug', '/privacy', '/refund', '/shipping', '/terms'];
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -2765,8 +2781,8 @@ async function startServer() {
         const rawHtml = await fs.readFile(path.resolve(__dirname, 'index.html'), 'utf-8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
         const origin = `${req.protocol}://${req.get('host')}`;
-        const finalHtml = await injectSeoMeta(transformed, req.originalUrl, origin);
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+        const { html, notFound } = await injectSeoMeta(transformed, req.originalUrl, origin);
+        res.status(notFound ? 404 : 200).set({ 'Content-Type': 'text/html' }).end(html);
       } catch (err) {
         next(err);
       }
@@ -2775,26 +2791,73 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     const indexHtmlPath = path.join(distPath, 'index.html');
-    app.use(express.static(distPath, { index: false }));
+    // Non-hashed uploaded assets get a short cache; Vite hashed bundles get 1-year immutable cache
+    app.use(
+      '/assets/aistudio',
+      express.static(path.join(distPath, 'assets', 'aistudio'), {
+        index: false,
+        maxAge: '1h',
+        fallthrough: true,
+      }),
+    );
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        index: false,
+        maxAge: '1y',
+        immutable: true,
+        fallthrough: true,
+      }),
+    );
+    app.use(express.static(distPath, { index: false, maxAge: '1h' }));
     app.get(seoRoutes, async (req, res) => {
       try {
         const rawHtml = await fs.readFile(indexHtmlPath, 'utf-8');
         const origin = `${req.protocol}://${req.get('host')}`;
-        const finalHtml = await injectSeoMeta(rawHtml, req.originalUrl, origin);
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(finalHtml);
+        const { html, notFound } = await injectSeoMeta(rawHtml, req.originalUrl, origin);
+        res
+          .status(notFound ? 404 : 200)
+          .set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-cache' })
+          .end(html);
       } catch {
         res.sendFile(indexHtmlPath);
       }
     });
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(indexHtmlPath);
     });
   }
 
-  const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`Al-Hafiz Perfume server running on http://0.0.0.0:${port}`);
+  const readCliFlag = (flag: string): string | undefined => {
+    const idx = process.argv.indexOf(flag);
+    if (idx !== -1 && idx + 1 < process.argv.length) {
+      return process.argv[idx + 1];
+    }
+    const prefix = `${flag}=`;
+    const matched = process.argv.find((arg) => arg.startsWith(prefix));
+    return matched ? matched.slice(prefix.length) : undefined;
+  };
+
+  const port = Number(readCliFlag('--port') || process.env.PORT) || 3000;
+  const host = readCliFlag('--host') || '0.0.0.0';
+  const httpServer = app.listen(port, host, () => {
+    console.log(`Al-Hafiz Perfume server running on http://${host}:${port}`);
   });
+  httpServer.on('error', (err) => {
+    console.error('HTTP server error:', err);
+    process.exit(1);
+  });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down gracefully...`);
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

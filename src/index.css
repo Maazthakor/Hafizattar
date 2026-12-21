@@ -1,5 +1,112 @@
 @import "tailwindcss";
 
+:root {
+  --color-bg: #F9F6F0;
+  --color-surface: #FFFFFF;
+  --color-surface-muted: #F1ECE1;
+  --color-ink: #141715;
+  --color-emerald: #0B3B2B;
+  --color-emerald-dark: #07291E;
+  --color-gold: #D4AF63;
+  --color-gold-text: #7A5A1A;
+  --btn-radius: 0.75rem;
+}
+
+/* Alternate Royal Burnish Gold Accent Theme */
+:root[data-accent="burnish"] {
+  --color-bg: #FAF6EE;
+  --color-surface: #FFFDF9;
+  --color-surface-muted: #F2E9D8;
+  --color-ink: #171410;
+  --color-emerald: #7A5416;
+  --color-emerald-dark: #5C3D0E;
+  --color-gold: #E4B95E;
+  --color-gold-text: #6B4710;
+}
+
+:root[data-accent="burnish"] [class~="bg-[#0B3B2B]"] {
+  background-color: #7A5416;
+}
+
+:root[data-accent="burnish"] [class~="hover:bg-[#0B3B2B]"]:hover,
+:root[data-accent="burnish"] [class~="hover:bg-[#092A20]"]:hover,
+:root[data-accent="burnish"] [class~="hover:bg-[#07291E]"]:hover {
+  background-color: #5C3D0E;
+}
+
+:root[data-accent="burnish"] [class~="text-[#0B3B2B]"] {
+  color: #6B4710;
+}
+
+:root[data-accent="burnish"] [class~="hover:text-[#0B3B2B]"]:hover {
+  color: #5C3D0E;
+}
+
+:root[data-accent="burnish"] [class~="border-[#0B3B2B]"] {
+  border-color: #7A5416;
+}
+
+:root[data-accent="burnish"] [class~="hover:border-[#0B3B2B]"]:hover {
+  border-color: #7A5416;
+}
+
+:root[data-accent="burnish"] [class~="focus:border-[#0B3B2B]"]:focus {
+  border-color: #7A5416;
+}
+
+:root[data-accent="burnish"] [class~="bg-[#D4AF63]"] {
+  background-color: #E4B95E;
+}
+
+:root[data-accent="burnish"] [class~="hover:bg-[#E2BE73]"]:hover {
+  background-color: #EECA7A;
+}
+
+:root[data-accent="burnish"] [class~="text-[#D4AF63]"] {
+  color: #E4B95E;
+}
+
+:root[data-accent="burnish"] [class~="text-[#7A5A1A]"] {
+  color: #6B4710;
+}
+
+:root[data-accent="burnish"] .bg-arabesque-lattice {
+  background-image: radial-gradient(rgba(228, 185, 94, 0.24) 1px, transparent 1px),
+    radial-gradient(rgba(228, 185, 94, 0.12) 1px, transparent 1px);
+}
+
+:root[data-accent="burnish"] .product-card-luxury:hover,
+:root[data-accent="burnish"] .product-card-luxury:focus-within {
+  border-color: rgba(201, 152, 56, 0.85);
+  box-shadow:
+    0 14px 30px -10px rgba(92, 61, 14, 0.18),
+    0 0 0 1px rgba(201, 152, 56, 0.35),
+    0 0 26px -4px rgba(228, 185, 94, 0.38);
+}
+
+:root[data-accent="burnish"] .scent-tile-luxury:hover,
+:root[data-accent="burnish"] .scent-tile-luxury:focus-visible {
+  border-color: rgba(201, 152, 56, 0.92);
+  box-shadow:
+    0 14px 28px -10px rgba(92, 61, 14, 0.2),
+    0 0 0 1px rgba(201, 152, 56, 0.42),
+    0 0 24px -2px rgba(228, 185, 94, 0.46);
+}
+
+:root[data-accent="burnish"] .scent-tile-luxury::after {
+  box-shadow: inset 0 0 0 1px rgba(228, 185, 94, 0.52), inset 0 0 20px rgba(228, 185, 94, 0.18);
+}
+
+:root[data-accent="burnish"] .fragrance-family-badge {
+  border-color: rgba(201, 152, 56, 0.55);
+  color: #5C3D0E;
+}
+
+:root[data-accent="burnish"] .fragrance-family-badge-dot {
+  background-color: #C99838;
+  box-shadow: 0 0 6px rgba(228, 185, 94, 0.7);
+}
+
 @theme {
   --font-display: "Cormorant Garamond", Georgia, serif;
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -10,11 +117,77 @@
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    background-color: var(--color-bg);
+    color: var(--color-ink);
+  }
+
+  body {
+    font-size: 16px;
+    line-height: 1.5;
+    background-color: var(--color-bg);
+    color: var(--color-ink);
   }
 
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
   }
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.625rem 1.25rem;
+  border-radius: var(--btn-radius);
+  background-color: var(--color-emerald);
+  color: #F9F6F0;
+  font-weight: 600;
+  font-size: 0.9375rem;
+  transition: background-color 160ms ease, transform 160ms ease;
+  cursor: pointer;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--color-emerald-dark);
+}
+
+.btn-primary:focus-visible {
+  outline: 2px solid var(--color-emerald);
+  outline-offset: 2px;
+}
+
+.btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.625rem 1.25rem;
+  border-radius: var(--btn-radius);
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+  border: 1px solid rgba(20, 23, 21, 0.16);
+  font-weight: 600;
+  font-size: 0.9375rem;
+  transition: border-color 160ms ease, background-color 160ms ease;
+  cursor: pointer;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  border-color: var(--color-emerald);
+  background-color: var(--color-surface-muted);
+}
+
+.btn-secondary:focus-visible {
+  outline: 2px solid var(--color-emerald);
+  outline-offset: 2px;
 }
 
 .tabular-nums {
@@ -74,15 +247,137 @@
   animation: gold-border-glow 2.6s ease-in-out infinite;
 }
 
+.scent-tile-luxury {
+  position: relative;
+  z-index: 0;
+  transition:
+    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+.scent-tile-luxury::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px rgba(212, 175, 99, 0.48), inset 0 0 20px rgba(212, 175, 99, 0.15);
+  opacity: 0;
+  transition: opacity 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.scent-tile-luxury:hover,
+.scent-tile-luxury:focus-visible {
+  z-index: 1;
+  transform: scale(1.035) translateY(-2px);
+  border-color: rgba(212, 175, 99, 0.85);
+  box-shadow:
+    0 12px 26px -10px rgba(20, 23, 21, 0.16),
+    0 0 0 1px rgba(212, 175, 99, 0.36),
+    0 0 22px -2px rgba(212, 175, 99, 0.38);
+}
+
+.scent-tile-luxury:hover::after,
+.scent-tile-luxury:focus-visible::after {
+  opacity: 1;
+  animation: gold-border-glow 2.4s ease-in-out infinite;
+}
+
+.scent-tile-luxury:active {
+  transform: scale(0.99);
+}
+
+@keyframes fragrance-badge-glow-pulse {
+  0%, 100% {
+    box-shadow:
+      0 2px 8px rgba(20, 23, 21, 0.08),
+      0 0 0 0 rgba(212, 175, 99, 0.18),
+      0 0 10px -2px rgba(212, 175, 99, 0.22);
+    border-color: rgba(212, 175, 99, 0.45);
+  }
+  50% {
+    box-shadow:
+      0 3px 12px rgba(20, 23, 21, 0.1),
+      0 0 0 3px rgba(212, 175, 99, 0.16),
+      0 0 18px 1px rgba(212, 175, 99, 0.42);
+    border-color: rgba(212, 175, 99, 0.85);
+  }
+}
+
+@keyframes fragrance-badge-micro-bounce {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  30% {
+    transform: translateY(-4px) scale(1.06);
+  }
+  58% {
+    transform: translateY(1px) scale(0.985);
+  }
+  80% {
+    transform: translateY(-1.5px) scale(1.02);
+  }
+  100% {
+    transform: translateY(-1px) scale(1.03);
+  }
+}
+
+.fragrance-family-badge {
+  border-color: rgba(212, 175, 99, 0.42);
+  box-shadow: 0 2px 8px rgba(20, 23, 21, 0.08);
+  will-change: transform;
+  transition:
+    transform 240ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 240ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 240ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fragrance-family-badge-dot {
+  background-color: #C9A24B;
+  box-shadow: 0 0 6px rgba(212, 175, 99, 0.55);
+}
+
+.product-card-luxury:hover .fragrance-family-badge,
+.product-card-luxury:focus-within .fragrance-family-badge,
+.fragrance-family-badge:hover {
+  background-color: rgba(255, 253, 247, 0.96);
+  animation:
+    fragrance-badge-micro-bounce 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    fragrance-badge-glow-pulse 2.2s ease-in-out infinite;
+}
+
+@media (hover: none), (max-width: 640px) {
+  .fragrance-family-badge {
+    background-color: rgba(255, 253, 247, 0.94);
+    animation: fragrance-badge-glow-pulse 3s ease-in-out infinite;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .product-card-luxury,
-  .product-card-luxury::after {
+  .product-card-luxury::after,
+  .scent-tile-luxury,
+  .scent-tile-luxury::after,
+  .fragrance-family-badge {
     transition: none;
     animation: none;
     will-change: auto;
   }
+  .product-card-luxury:hover .fragrance-family-badge,
+  .product-card-luxury:focus-within .fragrance-family-badge,
+  .fragrance-family-badge:hover {
+    animation: none;
+    transform: none;
+  }
   .product-card-luxury:hover,
-  .product-card-luxury:focus-within {
+  .product-card-luxury:focus-within,
+  .scent-tile-luxury:hover,
+  .scent-tile-luxury:focus-visible,
+  .scent-tile-luxury:active {
     transform: none;
   }
 }
@@ -106,8 +401,119 @@
   animation: bag-badge-pulse 560ms cubic-bezier(0.16, 1, 0.3, 1) 1;
 }
 
+@keyframes add-to-bag-pop {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(212, 175, 99, 0.55);
+  }
+  28% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 2px rgba(212, 175, 99, 0.45);
+  }
+  60% {
+    transform: scale(1.04);
+    box-shadow: 0 0 18px 2px rgba(212, 175, 99, 0.32), 0 0 0 7px rgba(212, 175, 99, 0);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(212, 175, 99, 0);
+  }
+}
+
+@keyframes gold-light-ripple {
+  0% {
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 0.72;
+  }
+  60% {
+    opacity: 0.36;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes gold-light-sheen {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.85;
+  }
+  82% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.add-to-bag-pop {
+  position: relative;
+  overflow: hidden;
+  animation: add-to-bag-pop 460ms cubic-bezier(0.16, 1, 0.3, 1) 1;
+}
+
+.add-to-bag-gold-ripple {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 1;
+  background: radial-gradient(
+    circle,
+    rgba(255, 236, 179, 0.88) 0%,
+    rgba(212, 175, 99, 0.62) 40%,
+    rgba(212, 175, 99, 0.16) 72%,
+    rgba(212, 175, 99, 0) 100%
+  );
+  animation: gold-light-ripple 620ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.add-to-bag-gold-sheen {
+  position: absolute;
+  top: -20%;
+  bottom: -20%;
+  left: 0;
+  width: 55%;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(
+    90deg,
+    rgba(212, 175, 99, 0) 0%,
+    rgba(255, 238, 186, 0.68) 48%,
+    rgba(212, 175, 99, 0.32) 70%,
+    rgba(212, 175, 99, 0) 100%
+  );
+  animation: gold-light-sheen 600ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes bag-button-pop {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.bag-button-pop {
+  animation: bag-button-pop 380ms cubic-bezier(0.16, 1, 0.3, 1) 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bag-badge-pulse,
+  .add-to-bag-pop,
+  .add-to-bag-gold-ripple,
+  .add-to-bag-gold-sheen,
+  .bag-button-pop,
   .modal-enter,
   .drawer-enter,
   .toast-enter {

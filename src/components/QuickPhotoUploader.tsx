@@ -51,6 +51,7 @@ export function QuickPhotoUploader({
   const [topNotes, setTopNotes] = useState(editingProduct?.topNotes ?? '');
   const [middleNotes, setMiddleNotes] = useState(editingProduct?.middleNotes ?? '');
   const [baseNotes, setBaseNotes] = useState(editingProduct?.baseNotes ?? '');
+  const [longevity, setLongevity] = useState(editingProduct?.longevity ?? '');
   const [description, setDescription] = useState(editingProduct?.description ?? '');
   const [discountPercent, setDiscountPercent] = useState(
     String(editingProduct?.discountPercent ?? 0),
@@ -239,6 +240,7 @@ export function QuickPhotoUploader({
         topNotes,
         middleNotes,
         baseNotes,
+        longevity: longevity.trim(),
         discountPercent: Number(discountPercent) || 0,
         isFeatured,
         isBestSeller,
@@ -271,6 +273,7 @@ export function QuickPhotoUploader({
         setVoiceNotes('');
         setName('');
         setDescription('');
+        setLongevity('');
         setAiGeneratedFlag(false);
         setShopkeeperConfirmedAi(false);
       }
@@ -515,7 +518,7 @@ export function QuickPhotoUploader({
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
             <label className="block text-xs font-medium text-[#141715]/70 mb-1">Top Notes</label>
             <input
@@ -543,6 +546,18 @@ export function QuickPhotoUploader({
               value={baseNotes}
               onChange={(e) => setBaseNotes(e.target.value)}
               placeholder="Aged Oud, Sandalwood"
+              className="w-full px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#141715]/70 mb-1">
+              Longevity (optional)
+            </label>
+            <input
+              type="text"
+              value={longevity}
+              onChange={(e) => setLongevity(e.target.value)}
+              placeholder="e.g., 6–8 hours on skin"
               className="w-full px-3 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
             />
           </div>
