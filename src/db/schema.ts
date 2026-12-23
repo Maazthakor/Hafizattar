@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { boolean, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { boolean, integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 
 export const adminUsers = pgTable('admin_users', {
   id: serial('id').primaryKey(),
@@ -126,7 +126,7 @@ export const payments = pgTable('payments', {
   providerPaymentId: text('provider_payment_id').notNull().default(''),
   signatureVerified: boolean('signature_verified').notNull().default(false),
   amount: integer('amount').notNull(),
-  status: text('status').notNull().default('created'), // created | verified | failed | refunded
+  status: text('status').notNull().default('created'), // created | verified | failed | refunded | expired (auto-cancelled unpaid)
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -246,6 +246,8 @@ export const shopSettings = pgTable('shop_settings', {
   razorpayEnabled: boolean('razorpay_enabled').notNull().default(true),
   codEnabled: boolean('cod_enabled').notNull().default(false),
   newsletterSubscribersCount: integer('newsletter_subscribers_count').notNull().default(0),
+  // Website Editor words, photos and links (see src/lib/siteContent.ts)
+  siteContent: jsonb('site_content').$type<Record<string, unknown>>().notNull().default({}),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 

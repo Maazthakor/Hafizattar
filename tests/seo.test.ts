@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   buildDefaultOgImageUrl,
   buildProductOgImageUrl,
@@ -46,16 +44,16 @@ test('resolveLocalImageFilename blocks path traversal and non-images', () => {
   assert.equal(resolveLocalImageFilename('/src/assets/images/script.js'), null);
 });
 
-test('getImageDimensions reads actual WebP asset dimensions', () => {
-  const filePath = path.resolve(process.cwd(), 'src/assets/images/attar_royal_oud_1796980164801.webp');
-  const buf = fs.readFileSync(filePath);
-  const dims = getImageDimensions(buf, 'image/webp');
-  assert.deepEqual(dims, { width: 960, height: 717 });
-
-  const heroPath = path.resolve(process.cwd(), 'src/assets/images/hero_attar_collection_1796980164104.webp');
-  const heroBuf = fs.readFileSync(heroPath);
-  const heroDims = getImageDimensions(heroBuf, 'image/webp');
-  assert.deepEqual(heroDims, { width: 960, height: 536 });
+test('getImageDimensions reads WebP canvas dimensions', () => {
+  // Extended (VP8X) header: canvas width and height are stored minus one, 24-bit little-endian.
+  const header = Buffer.alloc(30);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(22, 4);
+  header.write('WEBPVP8X', 8, 'ascii');
+  header.writeUInt32LE(10, 16);
+  header.writeUIntLE(960 - 1, 24, 3);
+  header.writeUIntLE(717 - 1, 27, 3);
+  assert.deepEqual(getImageDimensions(header, 'image/webp'), { width: 960, height: 717 });
 });
 
 test('buildSitemapXml outputs image sitemap entries for homepage, about, blog, and active products', () => {

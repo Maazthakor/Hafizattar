@@ -6,10 +6,14 @@ export interface CompressedImageResult {
   compressedBytes: number;
 }
 
+/** PNG keeps a logo's transparent background; everything else is saved as JPEG. */
+export type ImageOutputType = 'image/jpeg' | 'image/png';
+
 export async function compressImageFile(
   file: File,
   maxDimension = 1080,
   quality = 0.82,
+  outputType: ImageOutputType = 'image/jpeg',
 ): Promise<CompressedImageResult> {
   const originalBytes = file.size;
 
@@ -45,16 +49,21 @@ export async function compressImageFile(
   if (!ctx) {
     throw new Error('Image processing is not supported in this browser.');
   }
+  if (outputType === 'image/jpeg') {
+    // JPEG has no transparency; without this, see-through areas would turn black.
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+  }
   ctx.drawImage(img, 0, 0, width, height);
 
-  const compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
+  const compressedDataUrl = canvas.toDataURL(outputType, quality);
   const base64 = compressedDataUrl.split(',')[1] || '';
   const compressedBytes = Math.round((base64.length * 3) / 4);
 
   return {
     dataUrl: compressedDataUrl,
     base64,
-    mimeType: 'image/jpeg',
+    mimeType: outputType,
     originalBytes,
     compressedBytes,
   };

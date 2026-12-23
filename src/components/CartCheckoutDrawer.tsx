@@ -28,6 +28,7 @@ import {
 } from '../lib/storeLogic';
 import { useFocusTrap } from '../lib/useFocusTrap';
 import type { CartItem, OrderDTO, ShopSettingsDTO } from '../types/store';
+import { PRODUCT_PLACEHOLDER } from '../lib/placeholder';
 
 interface CartCheckoutDrawerProps {
   items: CartItem[];
@@ -872,7 +873,7 @@ export function CartCheckoutDrawer({
                     className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-3.5 flex gap-3.5 items-center"
                   >
                     <img
-                      src={item.imageUrl}
+                      src={item.imageUrl || PRODUCT_PLACEHOLDER}
                       alt={item.productName}
                       referrerPolicy="no-referrer"
                       className="w-16 h-16 rounded-lg object-cover bg-[#F1ECE1] shrink-0"

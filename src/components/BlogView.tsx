@@ -1,11 +1,15 @@
 import { useRef } from 'react';
 import { ArrowLeft, BookOpen, Clock, X } from 'lucide-react';
-import { BLOG_POSTS, type BlogPost } from '../data/blogPosts';
+import type { BlogPost } from '../data/blogPosts';
 import { useFocusTrap } from '../lib/useFocusTrap';
+import { RichText } from './RichText';
 
 interface BlogViewProps {
   activeSlug: string | null;
   shopName: string;
+  posts: BlogPost[];
+  title: string;
+  intro: string;
   onSelectPost: (slug: string | null) => void;
   onClose: () => void;
   onShopNow: () => void;
@@ -14,6 +18,9 @@ interface BlogViewProps {
 export function BlogView({
   activeSlug,
   shopName,
+  posts,
+  title,
+  intro,
   onSelectPost,
   onClose,
   onShopNow,
@@ -22,7 +29,7 @@ export function BlogView({
   useFocusTrap(dialogRef, true, onClose);
 
   const activePost: BlogPost | undefined = activeSlug
-    ? BLOG_POSTS.find((p) => p.slug === activeSlug)
+    ? posts.find((p) => p.slug === activeSlug)
     : undefined;
 
   return (
@@ -60,7 +67,7 @@ export function BlogView({
                 id="blog-modal-title"
                 className="font-display text-2xl sm:text-3xl font-semibold text-[#141715] leading-tight truncate"
               >
-                {activePost ? activePost.title : 'Attar Guides & Care'}
+                {activePost ? activePost.title : title}
               </h2>
             </div>
           </div>
@@ -77,11 +84,10 @@ export function BlogView({
         <div className="flex-1 overflow-y-auto p-5 sm:p-8">
           {!activePost ? (
             <div className="space-y-4">
-              <p className="text-base text-[#141715]/75">
-                Simple, practical notes on choosing, wearing, and caring for alcohol-free attar oils.
-              </p>
+              {intro && <p className="text-base text-[#141715]/75">{intro}</p>}
+              {posts.length === 0 && <p className="text-base text-[#141715]/60">No guides yet.</p>}
               <div className="grid grid-cols-1 gap-4 pt-2">
-                {BLOG_POSTS.map((post) => (
+                {posts.map((post) => (
                   <article
                     key={post.slug}
                     className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-5 flex flex-col gap-2"
@@ -123,14 +129,14 @@ export function BlogView({
               <p className="text-lg text-[#141715]/90 font-medium leading-relaxed">
                 {activePost.description}
               </p>
-              {activePost.sections.map((section) => (
-                <section key={section.heading} className="space-y-2.5">
-                  <h3 className="font-display text-2xl font-semibold text-[#141715]">
-                    {section.heading}
-                  </h3>
-                  {section.paragraphs.map((p, idx) => (
-                    <p key={idx}>{p}</p>
-                  ))}
+              {activePost.sections.map((section, index) => (
+                <section key={index} className="space-y-2.5">
+                  {section.heading && (
+                    <h3 className="font-display text-2xl font-semibold text-[#141715]">
+                      {section.heading}
+                    </h3>
+                  )}
+                  <RichText paragraphs={section.paragraphs} />
                 </section>
               ))}
               <div className="pt-6 border-t border-[#141715]/10 flex flex-wrap gap-3">

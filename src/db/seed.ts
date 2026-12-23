@@ -4,16 +4,17 @@ import {
   categories,
   communityPosts,
   conciergeFaqs,
-  productImages,
   productVariants,
   products,
   reviews,
   shopSettings,
 } from './schema.ts';
+import { ensureSchemaUpgrades } from './upgrade.ts';
 
 let seedPromise: Promise<void> | null = null;
 
 export async function ensureSeeded(): Promise<void> {
+  await ensureSchemaUpgrades();
   if (!seedPromise) {
     seedPromise = runSeedIfEmpty().catch((err) => {
       seedPromise = null;
@@ -94,7 +95,6 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: true,
       isNewArrival: false,
       isGiftSet: false,
-      image: '/src/assets/images/attar_royal_oud_1796980164801.webp',
       variants: [
         { sizeLabel: '3ml', price: 1190, compareAtPrice: 1350, stockQuantity: 24, sku: 'AHP-OUD-3' },
         { sizeLabel: '6ml', price: 2150, compareAtPrice: 2400, stockQuantity: 18, sku: 'AHP-OUD-6' },
@@ -118,7 +118,6 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: true,
       isNewArrival: false,
       isGiftSet: false,
-      image: '/src/assets/images/attar_white_musk_1796980163742.webp',
       variants: [
         { sizeLabel: '3ml', price: 490, compareAtPrice: null, stockQuantity: 45, sku: 'AHP-WMK-3' },
         { sizeLabel: '6ml', price: 890, compareAtPrice: null, stockQuantity: 36, sku: 'AHP-WMK-6' },
@@ -142,7 +141,6 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: false,
       isNewArrival: true,
       isGiftSet: false,
-      image: '/src/assets/images/attar_taif_rose_1796980163556.webp',
       variants: [
         { sizeLabel: '3ml', price: 790, compareAtPrice: null, stockQuantity: 28, sku: 'AHP-ROS-3' },
         { sizeLabel: '6ml', price: 1450, compareAtPrice: null, stockQuantity: 19, sku: 'AHP-ROS-6' },
@@ -166,7 +164,6 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: true,
       isNewArrival: false,
       isGiftSet: false,
-      image: '/src/assets/images/attar_black_amber_1796980163483.webp',
       variants: [
         { sizeLabel: '3ml', price: 650, compareAtPrice: 740, stockQuantity: 30, sku: 'AHP-BMK-3' },
         { sizeLabel: '6ml', price: 1190, compareAtPrice: 1350, stockQuantity: 21, sku: 'AHP-BMK-6' },
@@ -190,7 +187,6 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: true,
       isNewArrival: true,
       isGiftSet: true,
-      image: '/src/assets/images/attar_gift_coffret_1796980165510.webp',
       variants: [
         { sizeLabel: '3 × 6ml Coffret', price: 3290, compareAtPrice: 3890, stockQuantity: 14, sku: 'AHP-GFT-18' },
         { sizeLabel: '3 × 12ml Reserve', price: 5890, compareAtPrice: 6900, stockQuantity: 7, sku: 'AHP-GFT-36' },
@@ -212,7 +208,6 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: false,
       isNewArrival: true,
       isGiftSet: false,
-      image: '/src/assets/images/hero_attar_collection_1796980164104.webp',
       variants: [
         { sizeLabel: '3ml', price: 850, compareAtPrice: null, stockQuantity: 20, sku: 'AHP-AMB-3' },
         { sizeLabel: '6ml', price: 1550, compareAtPrice: null, stockQuantity: 16, sku: 'AHP-AMB-6' },
@@ -236,7 +231,6 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: false,
       isNewArrival: false,
       isGiftSet: false,
-      image: '/src/assets/images/attar_white_musk_1796980163742.webp',
       variants: [
         { sizeLabel: '3ml', price: 550, compareAtPrice: null, stockQuantity: 32, sku: 'AHP-WDY-3' },
         { sizeLabel: '6ml', price: 990, compareAtPrice: null, stockQuantity: 26, sku: 'AHP-WDY-6' },
@@ -260,7 +254,6 @@ async function runSeedIfEmpty(): Promise<void> {
       isBestSeller: false,
       isNewArrival: true,
       isGiftSet: false,
-      image: '/src/assets/images/attar_taif_rose_1796980163556.webp',
       variants: [
         { sizeLabel: '3ml', price: 480, compareAtPrice: null, stockQuantity: 28, sku: 'AHP-FRS-3' },
         { sizeLabel: '6ml', price: 860, compareAtPrice: null, stockQuantity: 20, sku: 'AHP-FRS-6' },
@@ -295,13 +288,6 @@ async function runSeedIfEmpty(): Promise<void> {
       .returning({ id: products.id, name: products.name, slug: products.slug });
 
     insertedProducts.push(created);
-
-    await db.insert(productImages).values({
-      productId: created.id,
-      url: item.image,
-      altText: item.name,
-      sortOrder: 0,
-    });
 
     await db.insert(productVariants).values(
       item.variants.map((v) => ({

@@ -1,0 +1,1 @@
+ALTER TABLE "shop_settings" ADD COLUMN "site_content" jsonb DEFAULT '{}'::jsonb NOT NULL;

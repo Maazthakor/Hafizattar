@@ -8,6 +8,7 @@ import {
   MapPin,
   MessageCircle,
   PackageSearch,
+  Phone,
   Scale,
   Search,
   Send,
@@ -26,6 +27,8 @@ import { triggerCartFlyAnimation } from './lib/cartFlyAnimation';
 import { triggerParticleBurst } from './lib/particleBurst';
 import { playFlaconAddFeedback } from './lib/sensoryFeedback';
 import { formatINR, getResponsiveSrcSet } from './lib/imageUtils';
+import { PRODUCT_PLACEHOLDER } from './lib/placeholder';
+import { fillShopName, resolveSiteContent, type NavLinkKey } from './lib/siteContent';
 import type {
   CartItem,
   CategoryDTO,
@@ -142,6 +145,8 @@ export default function App() {
     codEnabled: false,
     newsletterSubscribersCount: 0,
   });
+  // Everything the Website Editor controls, laid over the built-in defaults.
+  const content = useMemo(() => resolveSiteContent(settings.siteContent), [settings.siteContent]);
   const [categories, setCategories] = useState<CategoryDTO[]>([]);
   const [products, setProducts] = useState<ProductDTO[]>([]);
   const [bestSellerProductIds, setBestSellerProductIds] = useState<number[]>([]);
@@ -260,6 +265,11 @@ export default function App() {
       setLoadError('');
       const res = await fetch('/api/storefront');
       if (!res.ok) throw new Error('Unable to load storefront catalog.');
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        // No API server attached (static preview, or an app build without a server address).
+        throw new Error('Unable to reach the store right now. Please try again.');
+      }
       const data = await res.json();
       if (data.settings) setSettings(data.settings);
       setCategories(data.categories || []);
@@ -373,8 +383,8 @@ export default function App() {
   // Dynamic SEO title, Open Graph image tags, canonical URL & Product JSON-LD structured data
   useEffect(() => {
     const origin = window.location.origin;
-    const defaultTitle = `${settings.shopName} — Artisanal Arabic Attars & Perfume Oils`;
-    const defaultDesc = (settings.heroSubheadline || settings.tagline).slice(0, 155);
+    const defaultTitle = content.seoTitle || `${settings.shopName} — Artisanal Arabic Attars & Perfume Oils`;
+    const defaultDesc = (content.seoDescription || settings.heroSubheadline || settings.tagline).slice(0, 155);
     const defaultOgImage = `${origin}/api/og/default`;
 
     const setMeta = (selector: string, attrs: Record<string, string>, content: string) => {
@@ -468,7 +478,7 @@ export default function App() {
     return () => {
       document.getElementById(scriptId)?.remove();
     };
-  }, [selectedProduct, settings.shopName, settings.heroSubheadline, settings.tagline]);
+  }, [selectedProduct, settings.shopName, settings.heroSubheadline, settings.tagline, content]);
 
   useEffect(() => {
     return () => {
@@ -626,23 +636,33 @@ export default function App() {
     setWishlistOnly(false);
   };
 
+  // A category name matches that category exactly; any other word matches part of the family or category.
+  const matchesScent = useCallback(
+    (p: ProductDTO, filter: string) => {
+      if (filter === 'gift-sets') return p.isGiftSet || p.categoryName.toLowerCase().includes('gift');
+      const term = filter.toLowerCase();
+      const category = p.categoryName.toLowerCase();
+      const family = p.fragranceFamily.toLowerCase();
+      return categories.some((c) => c.name.toLowerCase() === term)
+        ? category === term || family === term
+        : category.includes(term) || family.includes(term);
+    },
+    [categories],
+  );
+
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     let list = products.filter((p) => {
       if (wishlistOnly && !wishlistIds.includes(p.id)) return false;
       if (activeFilter === 'best-sellers' && !p.isBestSeller) return false;
       else if (activeFilter === 'new-arrivals' && !p.isNewArrival) return false;
-      else if (activeFilter === 'gift-sets' && !p.isGiftSet && p.categoryName !== 'Gift Sets')
-        return false;
       else if (
         activeFilter !== 'all' &&
         activeFilter !== 'best-sellers' &&
         activeFilter !== 'new-arrivals' &&
-        activeFilter !== 'gift-sets'
+        !matchesScent(p, activeFilter)
       ) {
-        const matchCat = p.categoryName.toLowerCase() === activeFilter.toLowerCase();
-        const matchFam = p.fragranceFamily.toLowerCase() === activeFilter.toLowerCase();
-        if (!matchCat && !matchFam) return false;
+        return false;
       }
 
       if (q) {
@@ -664,7 +684,7 @@ export default function App() {
       list = [...list].sort((a, b) => Number(b.isFeatured) - Number(a.isFeatured));
     }
     return list;
-  }, [products, searchQuery, activeFilter, sortBy, wishlistOnly, wishlistIds]);
+  }, [products, searchQuery, activeFilter, sortBy, wishlistOnly, wishlistIds, matchesScent]);
 
   const giftCoffrets = useMemo(
     () => products.filter((p) => p.isGiftSet || p.categoryName === 'Gift Sets'),
@@ -702,32 +722,21 @@ export default function App() {
     return picked;
   }, [products, bestSellerProductIds]);
 
-  const scentTiles = useMemo(() => {
-    const defs = [
-      { key: 'Oud', label: 'Oud', desc: 'Woody & rich' },
-      { key: 'Musk', label: 'Musk', desc: 'Clean & soft' },
-      { key: 'Rose', label: 'Rose', desc: 'Floral & classic' },
-      { key: 'Floral', label: 'Floral', desc: 'Fresh petals' },
-      { key: 'gift-sets', label: 'Gift Sets', desc: 'Boxes & samples' },
-    ];
-    return defs.map((tile) => {
-      const catMatch = categories.find(
-        (c) => c.name.toLowerCase() === tile.label.toLowerCase(),
-      );
-      const count = products.filter((p) => {
-        if (tile.key === 'gift-sets') return p.isGiftSet || p.categoryName.toLowerCase().includes('gift');
-        return (
-          p.fragranceFamily.toLowerCase().includes(tile.key.toLowerCase()) ||
-          p.categoryName.toLowerCase().includes(tile.key.toLowerCase())
-        );
-      }).length;
-      return {
-        ...tile,
-        filterValue: tile.key === 'gift-sets' ? 'gift-sets' : catMatch?.name ?? tile.key,
-        count,
-      };
-    });
-  }, [categories, products]);
+  const scentTiles = useMemo(
+    () =>
+      content.scentTiles.map((tile, index) => {
+        const match = categories.find((c) => c.name.toLowerCase() === tile.filter.toLowerCase());
+        const filterValue = match?.name ?? tile.filter;
+        return {
+          key: `${index}-${tile.label}`,
+          label: tile.label,
+          desc: tile.description,
+          filterValue,
+          count: products.filter((p) => matchesScent(p, filterValue)).length,
+        };
+      }),
+    [content.scentTiles, categories, products, matchesScent],
+  );
 
   const whyPoints = useMemo(() => {
     return [
@@ -808,6 +817,28 @@ export default function App() {
     }
   };
 
+  const whatsappDigits = settings.whatsappNumber.replace(/\D/g, '');
+  const whatsappLink = (message: string) =>
+    `https://wa.me/${whatsappDigits}?text=${encodeURIComponent(fillShopName(message, settings.shopName))}`;
+  const heroImage = content.heroImageUrl;
+  // Keep the photo column while loading so the page does not jump when a photo is set.
+  const heroHasPhotoColumn = loading || Boolean(heroImage);
+  const heroHighlights = content.showHeroHighlights
+    ? (settings.heroHighlights ?? '').split('·').map((item) => item.trim()).filter(Boolean)
+    : [];
+  const trustItems = [
+    ...content.trustItems,
+    ...(settings.freeDeliveryThreshold > 0
+      ? [`Free shipping above ₹${settings.freeDeliveryThreshold.toLocaleString('en-IN')}`]
+      : []),
+  ];
+  const hiddenNavLinks: NavLinkKey[] = [
+    ...content.hiddenNavLinks,
+    ...(content.showGiftSection ? [] : (['gifts'] as const)),
+    ...(content.showCommunity ? [] : (['community'] as const)),
+  ];
+  const suggestedTiles = scentTiles.filter((tile) => tile.filterValue !== 'gift-sets').slice(0, 2);
+
   if (activeView === 'admin') {
     return (
       <Suspense
@@ -861,6 +892,11 @@ export default function App() {
           admin: settings.headerNavAdmin,
           bag: settings.headerBagLabel,
         }}
+        logoUrl={content.logoImageUrl}
+        extraLinks={content.headerLinks}
+        hiddenLinks={hiddenNavLinks}
+        showSoundToggle={content.showSoundToggle}
+        showAccentToggle={content.showAccentToggle}
         cartCount={cartCount}
         cartPulseKey={cartPulseKey}
         activeView={activeView}
@@ -870,16 +906,27 @@ export default function App() {
         onOpenBag={() => setShowBag(true)}
       />
 
-      {/* Section 1: Mobile-First Hero (1 headline, 1 subheading, 1 primary button, 1 real photo) */}
+      {/* Section 1: Mobile-First Hero (headline, subheading, button, optional photo) */}
       <section className="relative overflow-hidden bg-[#0B0E0D] bg-arabesque-lattice text-[#F9F6F0] border-b border-[#D4AF63]/20">
         <HeroAmbientBokeh />
         <div className="relative z-10 max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 items-stretch">
-          <div className="lg:col-span-6 px-5 sm:px-10 lg:px-12 py-10 sm:py-16 lg:py-20 flex flex-col justify-center">
+          <div
+            className={`px-5 sm:px-10 lg:px-12 py-10 sm:py-16 lg:py-20 flex flex-col justify-center ${
+              heroHasPhotoColumn ? 'lg:col-span-6' : 'lg:col-span-12 items-center text-center'
+            }`}
+          >
+            {content.showHeroEyebrow && settings.heroEyebrow && (
+              <p className="mb-3 text-xs font-semibold uppercase tracking-widest text-[#D4AF63]">
+                {settings.heroEyebrow}
+              </p>
+            )}
             <motion.h1
               initial={prefersReducedMotion ? false : { opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
-              className="font-display text-[clamp(2.25rem,4.5vw,3.75rem)] font-semibold leading-[1.08] tracking-tight text-[#F9F6F0] [text-wrap:balance]"
+              className={`font-display text-[clamp(2.25rem,4.5vw,3.75rem)] font-semibold leading-[1.08] tracking-tight text-[#F9F6F0] [text-wrap:balance] ${
+                heroHasPhotoColumn ? '' : 'max-w-4xl'
+              }`}
             >
               {settings.heroHeadline}
             </motion.h1>
@@ -895,7 +942,7 @@ export default function App() {
               initial={prefersReducedMotion ? false : { opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.45, delay: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              className="mt-7 flex flex-wrap items-center gap-3"
+              className={`mt-7 flex flex-wrap items-center gap-3 ${heroHasPhotoColumn ? '' : 'justify-center'}`}
             >
               <motion.button
                 type="button"
@@ -903,55 +950,78 @@ export default function App() {
                 onClick={() => handleNavigateSection('collection')}
                 className="min-h-[48px] px-7 text-base font-semibold bg-[#D4AF63] text-[#0B0E0D] rounded-xl hover:bg-[#E2BE73] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Shop Attars
+                {settings.heroCtaText?.trim() || 'Shop Attars'}
               </motion.button>
+              {content.showHeroSecondaryButton && (
+                <button
+                  type="button"
+                  onClick={() => setShowFinder(true)}
+                  className="min-h-[48px] px-7 text-base font-semibold border border-[#D4AF63]/60 text-[#F9F6F0] rounded-xl hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {settings.heroSecondaryCtaText?.trim() || 'Fragrance Finder'}
+                </button>
+              )}
             </motion.div>
+            {heroHighlights.length > 0 && (
+              <ul
+                className={`mt-6 flex flex-wrap gap-x-4 gap-y-1 text-sm text-[#F9F6F0]/70 ${
+                  heroHasPhotoColumn ? '' : 'justify-center'
+                }`}
+              >
+                {heroHighlights.map((item, index) => (
+                  <li key={`${index}-${item}`}>{item}</li>
+                ))}
+              </ul>
+            )}
           </div>
 
-          <div className="lg:col-span-6 relative min-h-[250px] sm:min-h-[340px] lg:min-h-[480px] bg-[#092A20]">
-            <img
-              src="/src/assets/images/hero_attar_collection_1796980164104.webp"
-              srcSet={getResponsiveSrcSet('/src/assets/images/hero_attar_collection_1796980164104.webp')}
-              sizes="(max-width: 1024px) 100vw, 50vw"
-              alt={`${settings.shopName} attar oil bottles`}
-              referrerPolicy="no-referrer"
-              fetchPriority="high"
-              decoding="async"
-              className="w-full h-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E0D]/60 via-transparent to-transparent lg:bg-gradient-to-r lg:from-[#0B0E0D]/50 lg:via-transparent lg:to-transparent pointer-events-none" />
-          </div>
+          {heroHasPhotoColumn && (
+            <div className="lg:col-span-6 relative min-h-[250px] sm:min-h-[340px] lg:min-h-[480px] bg-[#092A20]">
+              {heroImage && (
+                <img
+                  src={heroImage}
+                  alt={`${settings.shopName} attar oils`}
+                  referrerPolicy="no-referrer"
+                  fetchPriority="high"
+                  decoding="async"
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E0D]/60 via-transparent to-transparent lg:bg-gradient-to-r lg:from-[#0B0E0D]/50 lg:via-transparent lg:to-transparent pointer-events-none" />
+            </div>
+          )}
         </div>
       </section>
 
       {/* Trust Strip directly under hero */}
-      <div className="bg-[#FFFFFF] border-b border-[#141715]/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-sm font-medium text-[#0B3B2B]">
-          <span className="inline-flex items-center gap-1.5">
-            <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>Alcohol-free</span>
-          </span>
-          <span aria-hidden="true" className="text-[#141715]/30">·</span>
-          <span>Secure payment</span>
-          {settings.freeDeliveryThreshold > 0 && (
-            <>
-              <span aria-hidden="true" className="text-[#141715]/30">·</span>
-              <span>Free shipping above ₹{settings.freeDeliveryThreshold.toLocaleString('en-IN')}</span>
-            </>
-          )}
+      {trustItems.length > 0 && (
+        <div className="bg-[#FFFFFF] border-b border-[#141715]/10">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-sm font-medium text-[#0B3B2B]">
+            {trustItems.map((item, index) => (
+              <span key={`${index}-${item}`} className="inline-flex items-center gap-1.5">
+                {index === 0 ? (
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                ) : (
+                  <span aria-hidden="true" className="text-[#141715]/30 mr-1.5">·</span>
+                )}
+                <span>{item}</span>
+              </span>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Best Sellers (4 items; horizontal scroll on mobile) */}
-      {bestSellers.length > 0 && (
+      {content.showBestSellers && bestSellers.length > 0 && (
         <section className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pt-10 pb-4">
           <div className="flex items-end justify-between gap-4 mb-5">
             <div>
               <p className="text-xs font-semibold text-[#7A5A1A]">
-                {bestSellerProductIds.length > 0 ? 'Most Ordered' : 'Featured Selection'}
+                {content.bestSellersEyebrow ||
+                  (bestSellerProductIds.length > 0 ? 'Most Ordered' : 'Featured Selection')}
               </p>
               <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#141715]">
-                Best Sellers
+                {content.bestSellersTitle}
               </h2>
             </div>
             <button
@@ -977,17 +1047,15 @@ export default function App() {
                     aria-label={`Quick view ${prod.name}`}
                     className="group/bs relative aspect-[4/3] bg-[#F1ECE1] overflow-hidden block w-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0B3B2B]"
                   >
-                    {imgUrl && (
-                      <img
-                        src={imgUrl}
-                        srcSet={getResponsiveSrcSet(imgUrl)}
-                        sizes="(max-width: 1024px) 72vw, 25vw"
-                        alt={prod.name}
-                        loading="lazy"
-                        decoding="async"
-                        className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover/bs:scale-[1.04]"
-                      />
-                    )}
+                    <img
+                      src={imgUrl || PRODUCT_PLACEHOLDER}
+                      srcSet={getResponsiveSrcSet(imgUrl)}
+                      sizes="(max-width: 1024px) 72vw, 25vw"
+                      alt={prod.name}
+                      loading="lazy"
+                      decoding="async"
+                      className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover/bs:scale-[1.04]"
+                    />
                     <span className="pointer-events-none absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-full bg-[#0B0E0D]/75 backdrop-blur-xs text-[#F9F6F0] border border-[#D4AF63]/40 px-2.5 py-1 text-[11px] font-semibold opacity-90 sm:opacity-0 sm:group-hover/bs:opacity-100 sm:group-focus-visible/bs:opacity-100 transition-opacity">
                       <Eye className="w-3 h-3 text-[#D4AF63]" />
                       <span>Quick View</span>
@@ -1025,9 +1093,10 @@ export default function App() {
       )}
 
       {/* Shop by Scent Tiles */}
+      {content.showScentTiles && scentTiles.length > 0 && (
       <section className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pt-10 pb-2">
         <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#141715] mb-4">
-          Shop by Scent
+          {content.scentTitle}
         </h2>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           {scentTiles.map((tile) => (
@@ -1051,13 +1120,14 @@ export default function App() {
           ))}
         </div>
       </section>
+      )}
 
       {/* Why Al-Hafiz Strip (driven by admin-editable settings, zero hardcoded claims) */}
       {whyPoints.length > 0 && (
         <section className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pt-10">
           <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-2xl p-5 sm:p-8">
             <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#141715] mb-5">
-              Why {settings.shopName}
+              {content.whyTitle || `Why ${settings.shopName}`}
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
               {whyPoints.map((pt, idx) => (
@@ -1081,9 +1151,9 @@ export default function App() {
       <section id="collection" className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-14 sm:py-16">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-[#141715]/10">
           <div>
-            <p className="text-xs font-medium text-[#8E6923]">Shop by Fragrance</p>
+            <p className="text-xs font-medium text-[#8E6923]">{content.collectionEyebrow}</p>
             <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#141715] mt-1">
-              Artisanal Attar Collection
+              {content.collectionTitle}
             </h2>
           </div>
 
@@ -1095,7 +1165,7 @@ export default function App() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search oud, musk, rose, notes..."
+                placeholder={content.searchPlaceholder}
                 aria-label="Search attars by name or notes"
                 className="w-full pl-9 pr-8 py-2 text-xs rounded-lg border border-[#141715]/15 bg-[#FFFFFF] focus:outline-none focus:border-[#0B3B2B] focus:ring-2 focus:ring-[#0B3B2B]/10 min-h-[40px] transition-shadow"
               />
@@ -1292,31 +1362,29 @@ export default function App() {
               exit={prefersReducedMotion ? undefined : { opacity: 0, y: -6 }}
               transition={{ duration: prefersReducedMotion ? 0 : 0.24, ease: [0.22, 1, 0.36, 1] }}
             >
-              {filteredProducts.length === 0 ? (
+              {products.length === 0 ? (
+                <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-10 text-center">
+                  <p className="font-display text-2xl font-semibold text-[#141715]">
+                    {content.emptyShopMessage}
+                  </p>
+                </div>
+              ) : filteredProducts.length === 0 ? (
                 <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-10 text-center space-y-3">
                   <p className="font-display text-2xl font-semibold text-[#141715]">
-                    No attars match. Try Oud or Musk.
+                    {content.noMatchMessage}
                   </p>
                   <div className="flex flex-wrap justify-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => handleSelectScentTile('Oud')}
-                      className="btn-secondary text-sm"
-                    >
-                      Oud
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectScentTile('Musk')}
-                      className="btn-secondary text-sm"
-                    >
-                      Musk
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleResetFilters}
-                      className="btn-primary text-sm"
-                    >
+                    {suggestedTiles.map((tile) => (
+                      <button
+                        key={tile.key}
+                        type="button"
+                        onClick={() => handleSelectScentTile(tile.filterValue)}
+                        className="btn-secondary text-sm"
+                      >
+                        {tile.label}
+                      </button>
+                    ))}
+                    <button type="button" onClick={handleResetFilters} className="btn-primary text-sm">
                       Show All
                     </button>
                   </div>
@@ -1364,41 +1432,44 @@ export default function App() {
       </section>
 
       {/* Section 2B: Interactive Perfumer's Layering Guide */}
-      <LayeringGuideSection
-        products={products}
-        onOpenDetail={handleOpenDetail}
-        onAddToCart={handleAddToCart}
-      />
+      {content.showLayeringGuide && (
+        <LayeringGuideSection
+          products={products}
+          text={content}
+          onOpenDetail={handleOpenDetail}
+          onAddToCart={handleAddToCart}
+        />
+      )}
 
       {/* Section 3: Gift Coffrets, Craftsmanship & Attributable Collector Reviews */}
+      {(content.showGiftSection || content.showReviews) && (
       <section
         id="gift-sets"
         className="bg-[#FFFFFF] border-y border-[#141715]/10 py-14 sm:py-16"
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+          {content.showGiftSection && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-            <div className="lg:col-span-6 aspect-[4/3] rounded-2xl overflow-hidden bg-[#F1ECE1] border border-[#141715]/10">
-              <img
-                src="/src/assets/images/attar_gift_coffret_1796980165510.webp"
-                srcSet={getResponsiveSrcSet('/src/assets/images/attar_gift_coffret_1796980165510.webp')}
-                sizes="(max-width: 1024px) 100vw, 50vw"
-                alt="Royal Emerald Velvet Attar Discovery Coffret"
-                referrerPolicy="no-referrer"
-                loading="lazy"
-                decoding="async"
-                className="w-full h-full object-cover"
-              />
-            </div>
+            {content.giftImageUrl && (
+              <div className="lg:col-span-6 aspect-[4/3] rounded-2xl overflow-hidden bg-[#F1ECE1] border border-[#141715]/10">
+                <img
+                  src={content.giftImageUrl}
+                  alt={content.giftTitle}
+                  referrerPolicy="no-referrer"
+                  loading="lazy"
+                  decoding="async"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
 
-            <div className="lg:col-span-6 space-y-5">
-              <p className="text-xs font-medium text-[#8E6923]">
-                Velvet Coffrets & Discovery Packs
-              </p>
+            <div className={`space-y-5 ${content.giftImageUrl ? 'lg:col-span-6' : 'lg:col-span-8'}`}>
+              <p className="text-xs font-medium text-[#8E6923]">{content.giftEyebrow}</p>
               <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#141715] leading-tight">
-                Curated Gift Sets & Copper-Deg Heritage
+                {content.giftTitle}
               </h2>
-              <p className="text-sm text-[#141715]/75 leading-relaxed">
-                Every Al-Hafiz Perfume oil is bottled without synthetic alcohol or harsh fixatives. Begin with a 3ml discovery vial or gift our emerald velvet coffret complete with hand-cut crystal flacons and a carved brass applicator wand.
+              <p className="text-sm text-[#141715]/75 leading-relaxed whitespace-pre-line">
+                {fillShopName(content.giftBody, settings.shopName)}
               </p>
 
               {giftCoffrets.length > 0 && (
@@ -1444,14 +1515,17 @@ export default function App() {
             </div>
           </div>
 
+          )}
+
           {/* Real Approved Customer Reviews (up to 3 newest) */}
-          <div className="pt-10 border-t border-[#141715]/10">
+          {content.showReviews && (
+          <div className={content.showGiftSection ? 'pt-10 border-t border-[#141715]/10' : ''}>
             <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#141715] mb-6">
-              Customer Reviews
+              {content.reviewsTitle}
             </h3>
             {latestReviews.length === 0 ? (
               <p className="text-base text-[#141715]/65">
-                Verified customer reviews will appear here as orders are reviewed and approved.
+                {content.reviewsEmptyText}
               </p>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -1479,35 +1553,36 @@ export default function App() {
               </div>
             )}
           </div>
+          )}
         </div>
       </section>
+      )}
 
       {/* Section 4: Fragrance Community, Seasonal Offers & Q&A */}
+      {content.showCommunity && (
       <section id="community" className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-14 sm:py-16">
         <div className="flex flex-wrap items-end justify-between gap-4 mb-8">
           <div>
-            <p className="text-xs font-medium text-[#8E6923]">Atelier Majlis</p>
+            <p className="text-xs font-medium text-[#8E6923]">{content.communityEyebrow}</p>
             <h2 className="font-display text-3xl sm:text-4xl font-semibold text-[#141715] mt-1">
-              Batch Releases & Fragrance Community
+              {content.communityTitle}
             </h2>
           </div>
-          {settings.whatsappNumber.replace(/\D/g, '') && (
+          {whatsappDigits && content.communityButtonText && (
             <a
-              href={`https://wa.me/${settings.whatsappNumber.replace(/\D/g, '')}?text=${encodeURIComponent(
-                'Assalamu Alaikum! Please invite me to the Al-Hafiz Perfume Fragrance Community WhatsApp broadcast.',
-              )}`}
+              href={whatsappLink(content.communityWhatsappMessage)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-xl hover:bg-[#092A20]"
             >
               <MessageCircle className="w-4 h-4" />
-              <span>Join WhatsApp Community</span>
+              <span>{content.communityButtonText}</span>
             </a>
           )}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-7 space-y-4">
+          <div className={`space-y-4 ${content.showAskForm ? 'lg:col-span-7' : 'lg:col-span-12'}`}>
             {communityPosts.map((post) => (
               <div
                 key={post.id}
@@ -1537,16 +1612,15 @@ export default function App() {
             ))}
           </div>
 
+          {content.showAskForm && (
           <form
             onSubmit={handleAskCommunity}
             className="lg:col-span-5 bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-6 space-y-3.5 h-fit"
           >
             <h3 className="font-display text-2xl font-semibold text-[#141715]">
-              Ask Our Master Perfumer
+              {content.askTitle}
             </h3>
-            <p className="text-xs text-[#141715]/65">
-              Ask about oud layering, skin longevity, or gifting recommendations.
-            </p>
+            <p className="text-xs text-[#141715]/65">{content.askSubtitle}</p>
             <input
               type="text"
               required
@@ -1581,13 +1655,15 @@ export default function App() {
               <p className="text-xs text-[#0B3B2B] font-medium">{questionFeedback}</p>
             )}
           </form>
+          )}
         </div>
       </section>
+      )}
 
       {/* Footer */}
       <footer className="mt-auto bg-[#0B0E0D] text-[#F9F6F0] border-t border-[#D4AF63]/20 py-12 px-4 sm:px-6 lg:px-8 no-print">
         <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-8 pb-8 border-b border-white/10">
-          <div className="md:col-span-5 space-y-3">
+          <div className={`space-y-3 ${content.showNewsletter ? 'md:col-span-5' : 'md:col-span-8'}`}>
             <div className="font-display text-2xl font-semibold text-[#D4AF63]">
               {settings.shopName}
             </div>
@@ -1606,6 +1682,17 @@ export default function App() {
                     className="hover:text-white underline underline-offset-2"
                   >
                     +{settings.whatsappNumber.replace(/\D/g, '')}
+                  </a>
+                </div>
+              )}
+              {settings.phoneDisplay?.trim() && (
+                <div className="flex items-center gap-2">
+                  <Phone className="w-4 h-4 text-[#D4AF63] shrink-0" />
+                  <a
+                    href={`tel:${settings.phoneDisplay.replace(/[^\d+]/g, '')}`}
+                    className="hover:text-white underline underline-offset-2"
+                  >
+                    {settings.phoneDisplay}
                   </a>
                 </div>
               )}
@@ -1656,8 +1743,8 @@ export default function App() {
             )}
           </div>
 
-          <div className="md:col-span-3 space-y-1 text-sm">
-            <div className="font-semibold text-[#D4AF63] mb-2">Explore</div>
+          <div className={`space-y-1 text-sm ${content.showNewsletter ? 'md:col-span-3' : 'md:col-span-4'}`}>
+            <div className="font-semibold text-[#D4AF63] mb-2">{content.footerExploreTitle}</div>
             <div>
               <a
                 href="/about"
@@ -1670,18 +1757,20 @@ export default function App() {
                 About
               </a>
             </div>
-            <div>
-              <a
-                href="/blog"
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleOpenBlog(null);
-                }}
-                className="inline-flex items-center min-h-[36px] text-[#F9F6F0]/80 hover:text-white cursor-pointer"
-              >
-                Attar Guides (Blog)
-              </a>
-            </div>
+            {content.blogPosts.length > 0 && (
+              <div>
+                <a
+                  href="/blog"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleOpenBlog(null);
+                  }}
+                  className="inline-flex items-center min-h-[36px] text-[#F9F6F0]/80 hover:text-white cursor-pointer"
+                >
+                  Attar Guides (Blog)
+                </a>
+              </div>
+            )}
             <div>
               <button
                 type="button"
@@ -1709,6 +1798,17 @@ export default function App() {
                 Shopkeeper Studio
               </button>
             </div>
+            {content.footerLinks.map((link) => (
+              <div key={`${link.label}|${link.url}`}>
+                <a
+                  href={link.url}
+                  {...(/^https?:/i.test(link.url) ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                  className="inline-flex items-center min-h-[36px] text-[#F9F6F0]/80 hover:text-white"
+                >
+                  {link.label}
+                </a>
+              </div>
+            ))}
             <div className="pt-2 mt-2 border-t border-white/10 space-y-0.5">
               <a
                 href="/privacy"
@@ -1753,6 +1853,7 @@ export default function App() {
             </div>
           </div>
 
+          {content.showNewsletter && (
           <form onSubmit={handleNewsletter} className="md:col-span-4 space-y-2.5">
             <div className="text-xs font-semibold text-[#D4AF63]">
               {settings.footerNewsletterTitle?.trim() || 'Private Reserve Batch Alerts'}
@@ -1780,6 +1881,7 @@ export default function App() {
             </div>
             {newsletterMsg && <p className="text-xs text-[#D4AF63]">{newsletterMsg}</p>}
           </form>
+          )}
         </div>
 
         <div className="max-w-7xl mx-auto pt-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#F9F6F0]/50">
@@ -1851,18 +1953,12 @@ export default function App() {
                       key={`cmp-bar-${prod.id}`}
                       className="flex items-center gap-1.5 bg-white/10 border border-white/15 rounded-lg pl-1 pr-1.5 py-1 shrink-0"
                     >
-                      {prod.images[0]?.url ? (
-                        <img
-                          src={prod.images[0].url}
-                          alt={prod.name}
-                          referrerPolicy="no-referrer"
-                          className="w-7 h-7 rounded object-cover bg-[#092A20] shrink-0"
-                        />
-                      ) : (
-                        <div className="w-7 h-7 rounded bg-[#0B3B2B] text-[#D4AF63] text-[10px] font-bold flex items-center justify-center shrink-0">
-                          {prod.name.slice(0, 1)}
-                        </div>
-                      )}
+                      <img
+                        src={prod.images[0]?.url || PRODUCT_PLACEHOLDER}
+                        alt={prod.name}
+                        referrerPolicy="no-referrer"
+                        className="w-7 h-7 rounded object-cover bg-[#092A20] shrink-0"
+                      />
                       <span className="hidden md:inline text-[11px] font-medium max-w-[88px] truncate text-[#F9F6F0]">
                         {prod.name}
                       </span>
@@ -1908,6 +2004,7 @@ export default function App() {
 
       {/* Floating Concierge & WhatsApp Buttons */}
       <div className="fixed bottom-5 right-4 sm:right-5 z-40 flex items-center gap-2 no-print">
+        {content.showHelpChat && (
         <button
           type="button"
           onClick={() => {
@@ -1919,20 +2016,19 @@ export default function App() {
           className="inline-flex items-center gap-2 px-3.5 sm:px-4 h-11 rounded-full bg-[#0B0E0D] text-[#F9F6F0] border border-[#D4AF63]/55 shadow-lg hover:bg-[#19211E] hover:scale-[1.03] transition-all text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
         >
           <Sparkles className="w-4 h-4 text-[#D4AF63]" />
-          <span>Help Chat</span>
+          <span>{content.helpChatLabel}</span>
         </button>
-        {settings.whatsappNumber.replace(/\D/g, '') && (
+        )}
+        {whatsappDigits && (
           <a
-            href={`https://wa.me/${settings.whatsappNumber.replace(/\D/g, '')}?text=${encodeURIComponent(
-              `Assalamu Alaikum ${settings.shopName}, I would like fragrance advice or help with an order.`,
-            )}`}
+            href={whatsappLink(content.whatsappMessage)}
             target="_blank"
             rel="noopener noreferrer"
             aria-label="Chat on WhatsApp"
             className="inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 h-11 rounded-full bg-[#0B3B2B] text-[#F9F6F0] border border-[#D4AF63]/40 shadow-lg hover:bg-[#092A20] hover:scale-[1.03] transition-all text-xs font-semibold whitespace-nowrap shrink-0"
           >
             <MessageCircle className="w-4 h-4 text-[#D4AF63]" />
-            <span className="hidden sm:inline">WhatsApp</span>
+            <span className="hidden sm:inline">{content.whatsappButtonLabel}</span>
           </a>
         )}
       </div>
@@ -2049,6 +2145,7 @@ export default function App() {
           <PolicyModal
             policy={activePolicy}
             settings={settings}
+            content={content}
             onSelectPolicy={handleOpenPolicy}
             onClose={handleClosePolicy}
           />
@@ -2069,6 +2166,9 @@ export default function App() {
           <BlogView
             activeSlug={activeBlogSlug}
             shopName={settings.shopName}
+            posts={content.blogPosts}
+            title={content.blogTitle}
+            intro={content.blogIntro}
             onSelectPost={(slug) => handleOpenBlog(slug)}
             onClose={handleCloseBlog}
             onShopNow={() => {

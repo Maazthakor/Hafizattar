@@ -211,6 +211,7 @@ export function buildSitemapXml(params: {
   policyPaths?: string[];
   contentPaths?: string[];
   shopName?: string;
+  includeDefaultImage?: boolean;
 }): string {
   const cleanBase = params.base.replace(/\/+$/, '');
   const safeBase = escapeXml(cleanBase);
@@ -221,13 +222,16 @@ export function buildSitemapXml(params: {
   const entries: string[] = [];
 
   // Homepage
-  const defaultOgLoc = escapeXml(buildDefaultOgImageUrl(cleanBase));
+  const homeImage =
+    params.includeDefaultImage === false
+      ? ''
+      : `<image:image><image:loc>${escapeXml(buildDefaultOgImageUrl(cleanBase))}</image:loc><image:title>${escapeXml(shopName)}</image:title></image:image>`;
   entries.push(
     `<url>` +
       `<loc>${safeBase}/</loc>` +
       `<changefreq>daily</changefreq>` +
       `<priority>1.0</priority>` +
-      `<image:image><image:loc>${defaultOgLoc}</image:loc><image:title>${escapeXml(shopName)}</image:title></image:image>` +
+      homeImage +
     `</url>`,
   );
 

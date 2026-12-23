@@ -18,6 +18,7 @@ import {
 import { useFocusTrap } from '../lib/useFocusTrap';
 import type { ProductDTO, ProductVariantDTO, ShopSettingsDTO } from '../types/store';
 import { ScentPerformanceBar } from './ScentPerformanceBar';
+import { PRODUCT_PLACEHOLDER } from '../lib/placeholder';
 
 interface ProductDetailModalProps {
   product: ProductDTO;
@@ -250,7 +251,7 @@ export function ProductDetailModal({
             <div className="lg:col-span-6 space-y-4">
               <div className="aspect-[4/3] rounded-xl overflow-hidden bg-[#F1ECE1] border border-[#141715]/10">
                 <img
-                  src={mainImageUrl}
+                  src={mainImageUrl || PRODUCT_PLACEHOLDER}
                   srcSet={getResponsiveSrcSet(mainImageUrl)}
                   sizes="(max-width: 1024px) 100vw, 50vw"
                   alt={mainImageAlt}

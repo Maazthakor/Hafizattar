@@ -1,3 +1,5 @@
+import type { SiteContent } from '../lib/siteContent.ts';
+
 export interface CategoryDTO {
   id: number;
   name: string;
@@ -137,6 +139,8 @@ export interface ShopSettingsDTO {
   razorpayEnabled: boolean;
   codEnabled: boolean;
   newsletterSubscribersCount: number;
+  /** Website Editor content; missing entries use the defaults in lib/siteContent. */
+  siteContent?: Partial<SiteContent>;
 }
 
 export interface ConciergeFaqDTO {

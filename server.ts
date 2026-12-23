@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type Request, type Response } from 'express';
 import Razorpay from 'razorpay';
-import { and, asc, desc, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, ne, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   abandonedCarts,
@@ -27,12 +28,20 @@ import {
 } from './src/db/schema.ts';
 import { ensureSeeded } from './src/db/seed.ts';
 import {
+  PAYMENT_EXPIRED,
+  recordFailedPayment,
+  releaseUnpaidOrders,
+  resolveManualHoldMs,
+  restoreOrderStock,
+  settleCapturedPayment,
+} from './src/db/orderLifecycle.ts';
+import {
   draftCommunityReply,
   suggestAttarFromPhotoAndNotes,
   transcribeShopkeeperVoice,
   translateProductCopy,
 } from './src/lib/gemini.ts';
-import { BLOG_POSTS, getBlogPostBySlug } from './src/data/blogPosts.ts';
+import { resolveSiteContent, sanitizeSiteContent, type SiteContent } from './src/lib/siteContent.ts';
 import {
   calculateOrderTotals,
   lookupIndianPincodeLocation,
@@ -51,6 +60,8 @@ import {
   type ImageDimensions,
 } from './src/lib/seo.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+
+import { ensureSchemaUpgrades } from './src/db/upgrade.ts';
 
 dotenv.config();
 
@@ -164,7 +175,7 @@ async function getHydratedProducts(
   return prods.map((p) => ({
     ...p,
     categoryName: (p.categoryId ? catNameById.get(p.categoryId) : undefined) ?? 'Attar',
-    images: imgsByProduct.get(p.id) ?? [],
+    images: (imgsByProduct.get(p.id) ?? []).filter((img) => !isRemovedBundledPhoto(img.url)),
     variants: varsByProduct.get(p.id) ?? [],
     reviews: revsByProduct.get(p.id) ?? [],
   }));
@@ -243,8 +254,14 @@ class OrderValidationError extends Error {
   }
 }
 
+// Older product records may point at files here; the store itself ships no photos.
 const IMAGES_DIR = path.resolve(__dirname, 'src', 'assets', 'images');
-const DEFAULT_OG_IMAGE_FILENAME = 'hero_attar_collection_1796980164104.webp';
+
+/** A product can still point at one of the demo photos the store used to ship. */
+function isRemovedBundledPhoto(url: string): boolean {
+  const local = resolveLocalImageFilename(url);
+  return local !== null && !existsSync(path.join(IMAGES_DIR, local.filename));
+}
 
 interface ResolvedOgImage {
   kind: 'buffer' | 'redirect';
@@ -254,17 +271,83 @@ interface ResolvedOgImage {
   redirectUrl?: string;
 }
 
-let cachedDefaultOgImage: { buffer: Buffer; mimeType: string; dimensions: ImageDimensions | null } | null = null;
+interface SiteSnapshot {
+  shopName: string;
+  heroSubheadline: string;
+  tagline: string;
+  content: SiteContent;
+}
 
-async function getDefaultOgImage(): Promise<{ buffer: Buffer; mimeType: string; dimensions: ImageDimensions | null } | null> {
-  if (cachedDefaultOgImage) return cachedDefaultOgImage;
+// What link previews and site photos need from shop settings. Cached because the
+// row can carry photos, and cleared whenever the owner saves anything.
+let siteSnapshot: { value: SiteSnapshot; expiresAt: number } | null = null;
+
+function clearSiteSnapshot() {
+  siteSnapshot = null;
+}
+
+async function loadSiteSnapshot(): Promise<SiteSnapshot> {
+  if (siteSnapshot && siteSnapshot.expiresAt > Date.now()) return siteSnapshot.value;
+  await ensureSeeded();
+  const [row] = await db
+    .select({
+      shopName: shopSettings.shopName,
+      heroSubheadline: shopSettings.heroSubheadline,
+      tagline: shopSettings.tagline,
+      siteContent: shopSettings.siteContent,
+    })
+    .from(shopSettings)
+    .limit(1);
+  const value: SiteSnapshot = {
+    shopName: row?.shopName || 'Al-Hafiz Perfume',
+    heroSubheadline: row?.heroSubheadline ?? '',
+    tagline: row?.tagline ?? '',
+    content: resolveSiteContent(row?.siteContent),
+  };
+  siteSnapshot = { value, expiresAt: Date.now() + 60_000 };
+  return value;
+}
+
+async function readImageSource(rawUrl: string): Promise<ResolvedOgImage | null> {
+  const dataImg = parseDataImageUri(rawUrl);
+  if (dataImg) {
+    return {
+      kind: 'buffer',
+      buffer: dataImg.buffer,
+      mimeType: dataImg.mimeType,
+      dimensions: getImageDimensions(dataImg.buffer, dataImg.mimeType),
+    };
+  }
+
+  const localImg = resolveLocalImageFilename(rawUrl);
+  if (localImg) {
+    const resolvedPath = path.resolve(IMAGES_DIR, localImg.filename);
+    if (resolvedPath.startsWith(IMAGES_DIR + path.sep)) {
+      try {
+        const buffer = await fs.readFile(resolvedPath);
+        return {
+          kind: 'buffer',
+          buffer,
+          mimeType: localImg.mimeType,
+          dimensions: getImageDimensions(buffer, localImg.mimeType),
+        };
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  if (isSafeHttpUrl(rawUrl)) {
+    return { kind: 'redirect', mimeType: 'image/jpeg', dimensions: null, redirectUrl: rawUrl };
+  }
+  return null;
+}
+
+/** The share picture for pages without their own photo: the top banner photo, if any. */
+async function getDefaultOgImage(): Promise<ResolvedOgImage | null> {
   try {
-    const filePath = path.join(IMAGES_DIR, DEFAULT_OG_IMAGE_FILENAME);
-    const buffer = await fs.readFile(filePath);
-    const mimeType = 'image/webp';
-    const dimensions = getImageDimensions(buffer, mimeType);
-    cachedDefaultOgImage = { buffer, mimeType, dimensions };
-    return cachedDefaultOgImage;
+    const { content } = await loadSiteSnapshot();
+    return content.heroImageUrl ? await readImageSource(content.heroImageUrl) : null;
   } catch (err) {
     console.error('Failed to read default OG image:', err);
     return null;
@@ -272,53 +355,24 @@ async function getDefaultOgImage(): Promise<{ buffer: Buffer; mimeType: string; 
 }
 
 async function resolveOgImageAsset(rawUrl?: string | null): Promise<ResolvedOgImage | null> {
-  if (rawUrl) {
-    const dataImg = parseDataImageUri(rawUrl);
-    if (dataImg) {
-      return {
-        kind: 'buffer',
-        buffer: dataImg.buffer,
-        mimeType: dataImg.mimeType,
-        dimensions: getImageDimensions(dataImg.buffer, dataImg.mimeType),
-      };
-    }
+  return (rawUrl ? await readImageSource(rawUrl) : null) ?? getDefaultOgImage();
+}
 
-    const localImg = resolveLocalImageFilename(rawUrl);
-    if (localImg) {
-      const resolvedPath = path.resolve(IMAGES_DIR, localImg.filename);
-      if (resolvedPath.startsWith(IMAGES_DIR + path.sep)) {
-        try {
-          const buffer = await fs.readFile(resolvedPath);
-          return {
-            kind: 'buffer',
-            buffer,
-            mimeType: localImg.mimeType,
-            dimensions: getImageDimensions(buffer, localImg.mimeType),
-          };
-        } catch {
-          // Fall through to default OG image
-        }
-      }
-    }
+// Site photos are served from their own cacheable address so the storefront data stays small.
+const SITE_MEDIA = { hero: 'heroImageUrl', gift: 'giftImageUrl', logo: 'logoImageUrl' } as const;
 
-    if (isSafeHttpUrl(rawUrl)) {
-      return {
-        kind: 'redirect',
-        mimeType: 'image/webp',
-        dimensions: null,
-        redirectUrl: rawUrl,
-      };
+const mediaVersion = (value: string) => crypto.createHash('sha1').update(value).digest('hex').slice(0, 12);
+
+function toPublicSettings<T extends { siteContent: Record<string, unknown> }>(row: T | undefined) {
+  if (!row) return row;
+  const siteContent = { ...row.siteContent };
+  for (const [key, field] of Object.entries(SITE_MEDIA)) {
+    const value = siteContent[field];
+    if (typeof value === 'string' && value.startsWith('data:')) {
+      siteContent[field] = `/api/site-media/${key}?v=${mediaVersion(value)}`;
     }
   }
-
-  const fallback = await getDefaultOgImage();
-  if (!fallback) return null;
-  return {
-    kind: 'buffer',
-    buffer: fallback.buffer,
-    mimeType: fallback.mimeType,
-    dimensions: fallback.dimensions,
-  };
+  return { ...row, siteContent };
 }
 
 function buildMetaHeadTags(params: {
@@ -400,125 +454,101 @@ async function injectSeoMeta(
   const base = resolveSiteOrigin(originUrl, process.env.APP_URL);
   const cleanPath = reqPath.split('?')[0];
   const defaultOgUrl = base ? buildDefaultOgImageUrl(base) : '/api/og/default';
+  let site: SiteSnapshot;
+  try {
+    site = await loadSiteSnapshot();
+  } catch {
+    // Without the database the built-in names still give a usable preview.
+    site = { shopName: 'Al-Hafiz Perfume', heroSubheadline: '', tagline: '', content: resolveSiteContent({}) };
+  }
+  const { shopName, content } = site;
   const defaultImg = await getDefaultOgImage();
+  const page = (params: { title: string; desc: string; path: string; alt?: string }) => ({
+    html: replaceSeoHeadTags(
+      templateHtml,
+      buildMetaHeadTags({
+        title: params.title,
+        desc: params.desc,
+        siteName: shopName,
+        url: base ? `${base}${params.path}` : '',
+        ogType: 'website',
+        ogImage: defaultImg ? defaultOgUrl : '',
+        ogImageAlt: params.alt ?? params.title,
+        ogImageMime: defaultImg?.kind === 'buffer' ? defaultImg.mimeType : null,
+        ogImageDims: defaultImg?.dimensions ?? null,
+      }),
+    ),
+    notFound: false,
+  });
 
   if (cleanPath === '/' || cleanPath === '') {
-    try {
-      await ensureSeeded();
-      const [settingsRow] = await db
-        .select({ shopName: shopSettings.shopName, heroSubheadline: shopSettings.heroSubheadline, tagline: shopSettings.tagline })
-        .from(shopSettings)
-        .limit(1);
-      const shopName = settingsRow?.shopName || 'Al-Hafiz Perfume';
-      const title = `${shopName} — Artisanal Arabic Attars & Pure Perfume Oils`;
-      const desc = (settingsRow?.heroSubheadline || settingsRow?.tagline || 'Discover pure aged oud, white musk, Taif rose, and luxury Arabic attar oils crafted for lasting elegance.').slice(0, 155);
-      const tags = buildMetaHeadTags({
-        title,
-        desc,
-        siteName: shopName,
-        url: base ? `${base}/` : '',
-        ogType: 'website',
-        ogImage: defaultOgUrl,
-        ogImageAlt: `${shopName} — Artisanal Arabic Attars`,
-        ogImageMime: defaultImg?.mimeType ?? 'image/webp',
-        ogImageDims: defaultImg?.dimensions ?? null,
-      });
-      return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
-    } catch {
-      return { html: templateHtml, notFound: false };
-    }
+    return page({
+      title: content.seoTitle || `${shopName} — Artisanal Arabic Attars & Pure Perfume Oils`,
+      desc: (
+        content.seoDescription ||
+        site.heroSubheadline ||
+        site.tagline ||
+        'Discover pure aged oud, white musk, Taif rose, and luxury Arabic attar oils crafted for lasting elegance.'
+      ).slice(0, 155),
+      path: '/',
+      alt: `${shopName} — Artisanal Arabic Attars`,
+    });
   }
 
   const policyMeta: Record<string, { title: string; desc: string }> = {
     '/privacy': {
-      title: 'Privacy Policy — Al-Hafiz Perfume',
-      desc: 'How Al-Hafiz Perfume collects, protects, and handles customer data in compliance with the DPDP Act, 2023.',
+      title: `Privacy Policy — ${shopName}`,
+      desc: `How ${shopName} collects, protects, and handles customer data in compliance with the DPDP Act, 2023.`,
     },
     '/refund': {
-      title: 'Refund, Return & Cancellation Policy — Al-Hafiz Perfume',
-      desc: 'Pre-dispatch cancellations, 48-hour damaged/wrong item claims, and 5–7 business day refund timelines at Al-Hafiz Perfume.',
+      title: `Refund, Return & Cancellation Policy — ${shopName}`,
+      desc: `Pre-dispatch cancellations, 48-hour damaged/wrong item claims, and 5–7 business day refund timelines at ${shopName}.`,
     },
     '/shipping': {
-      title: 'Shipping & Delivery Policy — Al-Hafiz Perfume',
-      desc: 'Pan-India dispatch timelines, transit estimates, shipping charges, and live order tracking at Al-Hafiz Perfume.',
+      title: `Shipping & Delivery Policy — ${shopName}`,
+      desc: `Pan-India dispatch timelines, transit estimates, shipping charges, and live order tracking at ${shopName}.`,
     },
     '/terms': {
-      title: 'Terms & Conditions — Al-Hafiz Perfume',
-      desc: 'Terms of service, product safety notices, pricing, jurisdiction, and grievance redressal for Al-Hafiz Perfume.',
+      title: `Terms & Conditions — ${shopName}`,
+      desc: `Terms of service, product safety notices, pricing, jurisdiction, and grievance redressal for ${shopName}.`,
     },
   };
 
-  if (policyMeta[cleanPath]) {
-    const meta = policyMeta[cleanPath];
-    const url = base ? `${base}${cleanPath}` : '';
-    const tags = buildMetaHeadTags({
-      title: meta.title,
-      desc: meta.desc,
-      siteName: 'Al-Hafiz Perfume',
-      url,
-      ogType: 'website',
-      ogImage: defaultOgUrl,
-      ogImageAlt: meta.title,
-      ogImageMime: defaultImg?.mimeType ?? 'image/webp',
-      ogImageDims: defaultImg?.dimensions ?? null,
-    });
-    return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
-  }
+  if (policyMeta[cleanPath]) return page({ ...policyMeta[cleanPath], path: cleanPath });
 
   if (cleanPath === '/about') {
-    const url = base ? `${base}/about` : '';
-    const tags = buildMetaHeadTags({
-      title: 'About — Al-Hafiz Perfume',
-      desc: 'Learn about Al-Hafiz Perfume, our alcohol-free attar oils, and how to reach our store.',
-      siteName: 'Al-Hafiz Perfume',
-      url,
-      ogType: 'website',
-      ogImage: defaultOgUrl,
-      ogImageAlt: 'About Al-Hafiz Perfume',
-      ogImageMime: defaultImg?.mimeType ?? 'image/webp',
-      ogImageDims: defaultImg?.dimensions ?? null,
+    return page({
+      title: `About — ${shopName}`,
+      desc: `Learn about ${shopName}, our alcohol-free attar oils, and how to reach our store.`,
+      path: '/about',
+      alt: `About ${shopName}`,
     });
-    return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
   }
 
   if (cleanPath === '/blog' || cleanPath === '/blog/') {
-    const url = base ? `${base}/blog` : '';
-    const tags = buildMetaHeadTags({
-      title: 'Attar Journal — Al-Hafiz Perfume',
-      desc: 'Practical guides on how to wear attar, choosing between oud and musk, and caring for perfume oils.',
-      siteName: 'Al-Hafiz Perfume',
-      url,
-      ogType: 'website',
-      ogImage: defaultOgUrl,
-      ogImageAlt: 'Al-Hafiz Perfume Attar Journal',
-      ogImageMime: defaultImg?.mimeType ?? 'image/webp',
-      ogImageDims: defaultImg?.dimensions ?? null,
+    return page({
+      title: `Attar Journal — ${shopName}`,
+      desc: (content.blogIntro || 'Practical guides on wearing and caring for attar oils.').slice(0, 155),
+      path: '/blog',
+      alt: `${shopName} Attar Journal`,
     });
-    return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
   }
 
   const blogMatch = cleanPath.match(/^\/blog\/([^/]+)\/?$/);
   if (blogMatch) {
-    const post = getBlogPostBySlug(decodeURIComponent(blogMatch[1]));
+    const post = content.blogPosts.find((entry) => entry.slug === blogMatch[1]);
     if (post) {
-      const url = base ? `${base}/blog/${encodeURIComponent(post.slug)}` : '';
-      const tags = buildMetaHeadTags({
-        title: `${post.title} — Al-Hafiz Perfume`,
+      return page({
+        title: `${post.title} — ${shopName}`,
         desc: post.description.slice(0, 155),
-        siteName: 'Al-Hafiz Perfume',
-        url,
-        ogType: 'website',
-        ogImage: defaultOgUrl,
-        ogImageAlt: post.title,
-        ogImageMime: defaultImg?.mimeType ?? 'image/webp',
-        ogImageDims: defaultImg?.dimensions ?? null,
+        path: `/blog/${encodeURIComponent(post.slug)}`,
+        alt: post.title,
       });
-      return { html: replaceSeoHeadTags(templateHtml, tags), notFound: false };
     }
     return {
       html: replaceSeoHeadTags(
         templateHtml,
-        `<title>Article Not Found — Al-Hafiz Perfume</title>\n    <meta name="robots" content="noindex" />`,
+        `<title>Article Not Found — ${escapeHtmlAttr(shopName)}</title>\n    <meta name="robots" content="noindex" />`,
       ),
       notFound: true,
     };
@@ -534,7 +564,7 @@ async function injectSeoMeta(
     return {
       html: replaceSeoHeadTags(
         templateHtml,
-        `<title>Product Not Found — Al-Hafiz Perfume</title>\n    <meta name="robots" content="noindex" />`,
+        `<title>Product Not Found — ${escapeHtmlAttr(shopName)}</title>\n    <meta name="robots" content="noindex" />`,
       ),
       notFound: true,
     };
@@ -551,28 +581,30 @@ async function injectSeoMeta(
       return {
         html: replaceSeoHeadTags(
           templateHtml,
-          `<title>Product Not Found — Al-Hafiz Perfume</title>\n    <meta name="robots" content="noindex" />`,
+          `<title>Product Not Found — ${escapeHtmlAttr(shopName)}</title>\n    <meta name="robots" content="noindex" />`,
         ),
         notFound: true,
       };
     }
 
-    const [imgs, vars, settingsRows] = await Promise.all([
+    const [imgs, vars] = await Promise.all([
       db.select().from(productImages).where(eq(productImages.productId, prod.id)).orderBy(asc(productImages.sortOrder)),
       db.select().from(productVariants).where(eq(productVariants.productId, prod.id)).orderBy(asc(productVariants.price)),
-      db.select({ shopName: shopSettings.shopName }).from(shopSettings).limit(1),
     ]);
 
-    const shopName = settingsRows[0]?.shopName || 'Al-Hafiz Perfume';
     const minPrice = vars.length > 0 ? Math.min(...vars.map((v) => v.price)) : 0;
     const maxPrice = vars.length > 0 ? Math.max(...vars.map((v) => v.price)) : minPrice;
     const inStock = vars.some((v) => v.stockQuantity > 0);
     const title = `${prod.name} — ₹${minPrice.toLocaleString('en-IN')} | ${shopName}`;
     const desc = (prod.description || `${prod.fragranceFamily} attar oil by ${shopName}.`).slice(0, 155);
     const productUrl = base ? `${base}/product/${encodeURIComponent(prod.slug)}` : `/product/${encodeURIComponent(prod.slug)}`;
-    const ogImage = base ? buildProductOgImageUrl(base, prod.slug) : `/api/og/product/${encodeURIComponent(prod.slug)}`;
-
     const primaryImgAsset = await resolveOgImageAsset(imgs[0]?.url);
+    // A product with no photo of its own, in a shop with no banner photo, has no share picture.
+    const ogImage = !primaryImgAsset
+      ? ''
+      : base
+        ? buildProductOgImageUrl(base, prod.slug)
+        : `/api/og/product/${encodeURIComponent(prod.slug)}`;
     const ogImageMime = primaryImgAsset?.kind === 'buffer' ? primaryImgAsset.mimeType : null;
     const ogImageDims = primaryImgAsset?.kind === 'buffer' ? primaryImgAsset.dimensions : null;
 
@@ -582,7 +614,7 @@ async function injectSeoMeta(
       name: prod.name,
       description: desc,
       brand: { '@type': 'Brand', name: shopName },
-      image: [ogImage],
+      ...(ogImage ? { image: [ogImage] } : {}),
       ...(vars.length > 1
         ? {
             offers: {
@@ -631,6 +663,9 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // Bring an older database up to date. Requests that need it wait through ensureSeeded().
+  void ensureSchemaUpgrades();
 
   // Defensive security headers (iframe-compatible for AI Studio preview)
   const isProduction = process.env.NODE_ENV === 'production';
@@ -686,65 +721,12 @@ async function startServer() {
       next();
     };
 
-  // Helper to restore stock for cancelled or expired orders inside a transaction
-  async function restoreOrderStock(
-    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-    orderId: number,
-    reason: string,
-  ) {
-    const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, orderId));
-    for (const item of items) {
-      if (!item.variantId) continue;
-      const [restored] = await tx
-        .update(productVariants)
-        .set({ stockQuantity: sql`${productVariants.stockQuantity} + ${item.quantity}` })
-        .where(eq(productVariants.id, item.variantId))
-        .returning({ id: productVariants.id, productId: productVariants.productId });
-      if (restored) {
-        await tx.insert(inventoryLogs).values({
-          productId: restored.productId,
-          variantId: restored.id,
-          changeAmount: item.quantity,
-          reason,
-        });
-      }
-    }
-  }
-
-  // Periodically cancel abandoned unpaid Razorpay checkouts (> 30 min old) and restore reserved stock
+  // Periodically cancel unpaid orders (see releaseUnpaidOrders for the hold times) and restore stock
+  const manualHoldMs = resolveManualHoldMs(process.env.UNPAID_ORDER_HOLD_HOURS);
   const releaseAbandonedOrders = async () => {
     try {
-      const cutoff = new Date(Date.now() - 30 * 60_000);
-      const stale = await db
-        .select({ id: orders.id })
-        .from(orders)
-        .where(
-          and(
-            eq(orders.paymentMethod, 'RAZORPAY'),
-            eq(orders.orderStatus, 'Pending'),
-            inArray(orders.paymentStatus, ['pending', 'failed']),
-            lt(orders.createdAt, cutoff),
-          ),
-        );
-      for (const s of stale) {
-        await db.transaction(async (tx) => {
-          const [cancelled] = await tx
-            .update(orders)
-            .set({ orderStatus: 'Cancelled', paymentStatus: 'failed', updatedAt: new Date() })
-            .where(
-              and(
-                eq(orders.id, s.id),
-                eq(orders.orderStatus, 'Pending'),
-                inArray(orders.paymentStatus, ['pending', 'failed']),
-              ),
-            )
-            .returning({ id: orders.id });
-          if (cancelled) {
-            await tx.update(payments).set({ status: 'failed' }).where(eq(payments.orderId, cancelled.id));
-            await restoreOrderStock(tx, cancelled.id, 'Expired unpaid Razorpay checkout — stock restored');
-          }
-        });
-      }
+      const released = await releaseUnpaidOrders(db, manualHoldMs);
+      if (released > 0) console.log(`Cancelled ${released} unpaid order(s) and restored their stock.`);
     } catch (err) {
       console.error('Abandoned order cleanup error:', err);
     }
@@ -853,37 +835,13 @@ async function startServer() {
             Number(paymentEntity.amount) === expectedPaise &&
             paymentEntity.currency === 'INR'
           ) {
-            await db.transaction(async (tx) => {
-              await tx
-                .update(orders)
-                .set({
-                  paymentStatus: 'paid',
-                  orderStatus: ord.orderStatus === 'Pending' ? 'Confirmed' : ord.orderStatus,
-                  updatedAt: new Date(),
-                })
-                .where(eq(orders.id, ord.id));
-
-              await tx
-                .update(payments)
-                .set({
-                  providerPaymentId: paymentEntity.id!,
-                  signatureVerified: true,
-                  status: 'verified',
-                })
-                .where(eq(payments.orderId, ord.id));
-            });
+            const outcome = await settleCapturedPayment(db, ord.id, paymentEntity.id);
+            if (outcome === 'refund_due') {
+              console.warn(`Order ${ord.orderCode} was paid but is cancelled. Refund or reopen it.`);
+            }
           }
-        } else if (event.event === 'payment.failed' && ord.paymentStatus !== 'paid') {
-          await db.transaction(async (tx) => {
-            await tx
-              .update(orders)
-              .set({ paymentStatus: 'failed', updatedAt: new Date() })
-              .where(eq(orders.id, ord.id));
-            await tx
-              .update(payments)
-              .set({ providerPaymentId: paymentEntity.id!, status: 'failed' })
-              .where(eq(payments.orderId, ord.id));
-          });
+        } else if (event.event === 'payment.failed') {
+          await recordFailedPayment(db, ord.id, paymentEntity.id);
         }
 
         res.json({ received: true });
@@ -907,13 +865,55 @@ async function startServer() {
   // Dedicated Open Graph image endpoints (works in dev & prod, including base64 uploads)
   app.get('/api/og/default', async (_req, res) => {
     const asset = await getDefaultOgImage();
-    if (!asset) {
+    if (asset?.kind === 'redirect' && asset.redirectUrl) {
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.redirect(302, asset.redirectUrl);
+      return;
+    }
+    if (!asset?.buffer) {
       res.status(404).end();
       return;
     }
     res.setHeader('Content-Type', asset.mimeType);
-    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=86400');
     res.send(asset.buffer);
+  });
+
+  app.get('/api/site-media/:key', async (req, res) => {
+    try {
+      const key = String(req.params.key);
+      if (!Object.hasOwn(SITE_MEDIA, key)) {
+        res.status(404).end();
+        return;
+      }
+      const field = SITE_MEDIA[key as keyof typeof SITE_MEDIA];
+      const wanted = String(req.query.v ?? '');
+      let value = (await loadSiteSnapshot()).content[field];
+      // Another server instance may have saved a newer photo. Re-read at most every 5 seconds,
+      // so made-up version numbers cannot force a database read on every request.
+      if (mediaVersion(value) !== wanted && (siteSnapshot?.expiresAt ?? 0) - Date.now() < 55_000) {
+        clearSiteSnapshot();
+        value = (await loadSiteSnapshot()).content[field];
+      }
+      const asset = value ? await readImageSource(value) : null;
+      if (asset?.kind === 'redirect' && asset.redirectUrl) {
+        res.redirect(302, asset.redirectUrl);
+        return;
+      }
+      if (!asset?.buffer) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('Content-Type', asset.mimeType);
+      res.setHeader(
+        'Cache-Control',
+        mediaVersion(value) === wanted ? 'public, max-age=31536000, immutable' : 'no-cache',
+      );
+      res.send(asset.buffer);
+    } catch (err) {
+      console.error('Site photo error:', err);
+      res.status(500).end();
+    }
   });
 
   app.get('/api/og/product/:slug', async (req, res) => {
@@ -970,6 +970,7 @@ async function startServer() {
   const invalidateStorefrontCache = () => {
     storefrontCache = null;
     sitemapCache = null;
+    clearSiteSnapshot();
   };
 
   // SEO: Dynamic Robots.txt & XML Image Sitemap
@@ -993,7 +994,7 @@ async function startServer() {
       }
 
       await ensureSeeded();
-      const [activeProds, settingsRows] = await Promise.all([
+      const [activeProds, site] = await Promise.all([
         db
           .select({
             id: products.id,
@@ -1004,7 +1005,7 @@ async function startServer() {
           .from(products)
           .where(eq(products.isActive, true))
           .orderBy(desc(products.updatedAt)),
-        db.select({ shopName: shopSettings.shopName }).from(shopSettings).limit(1),
+        loadSiteSnapshot(),
       ]);
 
       const prodIds = activeProds.map((p) => p.id);
@@ -1019,6 +1020,7 @@ async function startServer() {
 
       const imgsByProduct = new Map<number, string[]>();
       for (const row of imageRows) {
+        if (isRemovedBundledPhoto(row.url)) continue;
         const list = imgsByProduct.get(row.productId) ?? [];
         list.push(row.url);
         imgsByProduct.set(row.productId, list);
@@ -1026,8 +1028,14 @@ async function startServer() {
 
       const xml = buildSitemapXml({
         base,
-        shopName: settingsRows[0]?.shopName || 'Al-Hafiz Perfume',
-        contentPaths: ['/about', '/blog', ...BLOG_POSTS.map((post) => `/blog/${post.slug}`)],
+        shopName: site.shopName,
+        includeDefaultImage: Boolean(site.content.heroImageUrl),
+        contentPaths: [
+          '/about',
+          ...(site.content.blogPosts.length > 0
+            ? ['/blog', ...site.content.blogPosts.map((post) => `/blog/${post.slug}`)]
+            : []),
+        ],
         products: activeProds.map((p) => ({
           slug: p.slug,
           name: p.name,
@@ -1115,7 +1123,7 @@ async function startServer() {
         .slice(0, 3);
 
       const payload = {
-        settings: settingsRows[0],
+        settings: toPublicSettings(settingsRows[0]),
         categories: allCats,
         products: hydratedProducts,
         bestSellerProductIds,
@@ -1631,8 +1639,13 @@ async function startServer() {
       }
 
       // Idempotency guard: never overwrite an already verified & paid order
+      const inactiveOrderError = `Payment received, but order ${ord.orderCode} is cancelled. Please do not pay again. Contact us with this order ID for a refund or to restore the order.`;
       if (ord.paymentStatus === 'paid' && paymentRecord.signatureVerified) {
         if (paymentRecord.providerPaymentId === razorpayPaymentId) {
+          if (ord.orderStatus === 'Cancelled') {
+            res.status(409).json({ error: inactiveOrderError });
+            return;
+          }
           res.json({ verified: true, orderCode: ord.orderCode });
           return;
         }
@@ -1648,10 +1661,7 @@ async function startServer() {
       const sigBuf = Buffer.from(razorpaySignature, 'utf8');
       const expBuf = Buffer.from(expectedSig, 'utf8');
       if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-        await db.transaction(async (tx) => {
-          await tx.update(orders).set({ paymentStatus: 'failed', updatedAt: new Date() }).where(eq(orders.id, ord.id));
-          await tx.update(payments).set({ status: 'failed' }).where(eq(payments.orderId, ord.id));
-        });
+        await recordFailedPayment(db, ord.id);
         res.status(400).json({ error: 'Payment signature verification failed.' });
         return;
       }
@@ -1667,10 +1677,7 @@ async function startServer() {
         Number(rzpPayment.amount) !== expectedPaise ||
         rzpPayment.currency !== 'INR'
       ) {
-        await db.transaction(async (tx) => {
-          await tx.update(orders).set({ paymentStatus: 'failed', updatedAt: new Date() }).where(eq(orders.id, ord.id));
-          await tx.update(payments).set({ providerPaymentId: razorpayPaymentId, status: 'failed' }).where(eq(payments.orderId, ord.id));
-        });
+        await recordFailedPayment(db, ord.id, razorpayPaymentId);
         res.status(400).json({ error: 'Payment amount or order details could not be verified with Razorpay.' });
         return;
       }
@@ -1678,29 +1685,16 @@ async function startServer() {
       if (rzpPayment.status === 'authorized') {
         await razorpay.payments.capture(razorpayPaymentId, expectedPaise, 'INR');
       } else if (rzpPayment.status !== 'captured') {
-        await db.transaction(async (tx) => {
-          await tx.update(orders).set({ paymentStatus: 'failed', updatedAt: new Date() }).where(eq(orders.id, ord.id));
-          await tx.update(payments).set({ providerPaymentId: razorpayPaymentId, status: 'failed' }).where(eq(payments.orderId, ord.id));
-        });
+        await recordFailedPayment(db, ord.id, razorpayPaymentId);
         res.status(400).json({ error: 'Payment was not captured by Razorpay.' });
         return;
       }
 
-      await db.transaction(async (tx) => {
-        await tx
-          .update(orders)
-          .set({ paymentStatus: 'paid', orderStatus: 'Confirmed', updatedAt: new Date() })
-          .where(eq(orders.id, ord.id));
-
-        await tx
-          .update(payments)
-          .set({
-            providerPaymentId: razorpayPaymentId,
-            signatureVerified: true,
-            status: 'verified',
-          })
-          .where(eq(payments.orderId, ord.id));
-      });
+      const outcome = await settleCapturedPayment(db, ord.id, razorpayPaymentId);
+      if (outcome !== 'confirmed') {
+        res.status(409).json({ error: inactiveOrderError });
+        return;
+      }
 
       res.json({ verified: true, orderCode: ord.orderCode });
     } catch (error) {
@@ -2069,18 +2063,16 @@ async function startServer() {
           .filter((url: string | null): url is string => Boolean(url))
           .slice(0, 6);
 
-        if (cleanImages.length === 0) {
-          cleanImages.push('/src/assets/images/attar_royal_oud_1796980164801.webp');
+        if (cleanImages.length > 0) {
+          await tx.insert(productImages).values(
+            cleanImages.map((url: string, idx: number) => ({
+              productId: prod.id,
+              url,
+              altText: name,
+              sortOrder: idx,
+            })),
+          );
         }
-
-        await tx.insert(productImages).values(
-          cleanImages.map((url: string, idx: number) => ({
-            productId: prod.id,
-            url,
-            altText: name,
-            sortOrder: idx,
-          })),
-        );
 
         await tx.insert(productVariants).values(
           variantsInput.map((v: { sizeLabel?: string; price?: number; compareAtPrice?: number | null; stockQuantity?: number }) => ({
@@ -2138,13 +2130,16 @@ async function startServer() {
           })
           .where(eq(products.id, id));
 
-        if (Array.isArray(body.images) && body.images.length > 0) {
+        if (Array.isArray(body.images)) {
           const cleanImages = body.images
             .map((img: unknown) => cleanProductImageUrl(img))
             .filter((url: string | null): url is string => Boolean(url))
             .slice(0, 6);
-          if (cleanImages.length > 0) {
+          // An empty list removes the photos; a list of only unusable entries changes nothing.
+          if (cleanImages.length > 0 || body.images.length === 0) {
             await tx.delete(productImages).where(eq(productImages.productId, id));
+          }
+          if (cleanImages.length > 0) {
             await tx.insert(productImages).values(
               cleanImages.map((url: string, idx: number) => ({
                 productId: id,
@@ -2289,13 +2284,6 @@ async function startServer() {
           })
           .returning();
 
-        await db.insert(productImages).values({
-          productId: prod.id,
-          url: '/src/assets/images/attar_royal_oud_1796980164801.webp',
-          altText: name,
-          sortOrder: 0,
-        });
-
         const basePrice6ml = Math.max(100, Number(row.price6ml) || 950);
         await db.insert(productVariants).values([
           { productId: prod.id, sizeLabel: '3ml', price: Math.round(basePrice6ml * 0.56), stockQuantity: Number(row.stock) || 20, sku: `CSV-${prod.id}-3` },
@@ -2381,7 +2369,7 @@ async function startServer() {
       }
 
       const result = await db.transaction(async (tx) => {
-        const [existing] = await tx.select().from(orders).where(eq(orders.id, id));
+        const [existing] = await tx.select().from(orders).where(eq(orders.id, id)).for('update');
         if (!existing) return { notFound: true as const };
 
         const updates: Record<string, unknown> = { updatedAt: new Date() };
@@ -2423,6 +2411,13 @@ async function startServer() {
         }
 
         await tx.update(orders).set(updates).where(eq(orders.id, id));
+        if (orderStatus) {
+          // The shopkeeper has now decided this order's status; a late payment must not override it.
+          await tx
+            .update(payments)
+            .set({ status: 'created' })
+            .where(and(eq(payments.orderId, id), eq(payments.status, PAYMENT_EXPIRED)));
+        }
         if (paymentStatus === 'refunded') {
           await tx.update(payments).set({ status: 'refunded' }).where(eq(payments.orderId, id));
         } else if (paymentStatus === 'paid') {
@@ -2499,13 +2494,14 @@ async function startServer() {
         return;
       }
 
+      const { shopName } = await loadSiteSnapshot();
       const [created] = await db
         .insert(communityPosts)
         .values({
           title,
           body,
           postType,
-          authorName: 'Al-Hafiz Perfume Atelier',
+          authorName: `${shopName} Atelier`,
           isAdminPost: true,
           isApproved: true,
           replyText: '',
@@ -2525,6 +2521,20 @@ async function startServer() {
       const updates: Record<string, unknown> = {};
       if (typeof req.body?.isApproved === 'boolean') updates.isApproved = req.body.isApproved;
       if (typeof req.body?.replyText === 'string') updates.replyText = req.body.replyText.trim();
+      for (const key of ['title', 'body'] as const) {
+        if (typeof req.body?.[key] !== 'string') continue;
+        const value = req.body[key].trim();
+        if (!value) {
+          res.status(400).json({ error: 'Title and message cannot be empty.' });
+          return;
+        }
+        updates[key] = value;
+      }
+      if (['announcement', 'offer'].includes(String(req.body?.postType))) updates.postType = req.body.postType;
+      if (Object.keys(updates).length === 0) {
+        res.status(400).json({ error: 'Nothing to update.' });
+        return;
+      }
       await db.update(communityPosts).set(updates).where(eq(communityPosts.id, id));
       res.json({ updated: true });
     } catch (error) {
@@ -2653,6 +2663,21 @@ async function startServer() {
         return;
       }
 
+      let siteContent = existing.siteContent;
+      if (body.siteContent !== undefined) {
+        const { content, rejected } = sanitizeSiteContent(body.siteContent);
+        if (rejected.length > 0) {
+          res.status(400).json({ error: `Not saved. Please check: ${rejected.join(', ')}.` });
+          return;
+        }
+        // A photo sent back by its public address means "keep the one already saved".
+        const previous = resolveSiteContent(existing.siteContent);
+        for (const field of Object.values(SITE_MEDIA)) {
+          if (content[field]?.startsWith('/api/site-media/')) content[field] = previous[field];
+        }
+        siteContent = content as Record<string, unknown>;
+      }
+
       const cleanText = (val: unknown, fallback: string, maxLen: number) =>
         val === undefined ? fallback : String(val ?? '').trim().slice(0, maxLen);
 
@@ -2723,6 +2748,7 @@ async function startServer() {
           upiQrImageUrl: cleanQrImage(body.upiQrImageUrl, existing.upiQrImageUrl),
           razorpayEnabled: typeof body.razorpayEnabled === 'boolean' ? body.razorpayEnabled : existing.razorpayEnabled,
           codEnabled: typeof body.codEnabled === 'boolean' ? body.codEnabled : existing.codEnabled,
+          siteContent,
           updatedAt: new Date(),
         })
         .where(eq(shopSettings.id, existing.id))

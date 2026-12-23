@@ -14,6 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { formatINR, getResponsiveSrcSet } from '../lib/imageUtils';
+import { PRODUCT_PLACEHOLDER } from '../lib/placeholder';
+import type { OccasionText, SiteContent } from '../lib/siteContent';
 import type { ProductDTO, ProductVariantDTO } from '../types/store';
 
 const SAVED_BLENDS_STORAGE_KEY = 'al_hafiz_saved_blends_v1';
@@ -65,6 +67,7 @@ function buildBlendShareUrl(
 
 interface LayeringGuideSectionProps {
   products: ProductDTO[];
+  text: Pick<SiteContent, 'layeringEyebrow' | 'layeringTitle' | 'layeringIntro' | 'layeringOccasions'>;
   onOpenDetail: (product: ProductDTO) => void;
   onAddToCart: (
     product: ProductDTO,
@@ -76,52 +79,35 @@ interface LayeringGuideSectionProps {
 
 type OccasionId = 'evening' | 'daily' | 'jummah' | 'dusk';
 
-interface OccasionPreset {
+// Which oils each occasion looks for. Its words come from the Website Editor.
+interface OccasionMatch {
   id: OccasionId;
-  label: string;
-  subtitle: string;
   preferredBase: string[];
   preferredTop: string[];
-  mood: string;
-  pulsePoints: string;
 }
 
-const OCCASION_PRESETS: OccasionPreset[] = [
+type OccasionPreset = OccasionMatch & OccasionText;
+
+const OCCASION_PRESETS: OccasionMatch[] = [
   {
     id: 'evening',
-    label: 'Evening & Majlis',
-    subtitle: 'Deep Oud + Velvety Musk',
     preferredBase: ['oud', 'black musk', 'amber'],
     preferredTop: ['white musk', 'rose', 'amber'],
-    mood: 'Smoky resinous depth softened by a clean, luminous skin halo.',
-    pulsePoints: 'Warm wrists, behind the ears, and collar edge',
   },
   {
     id: 'daily',
-    label: 'Daily Elegance',
-    subtitle: 'Sandalwood + Clean Musk',
     preferredBase: ['woody', 'white musk', 'fresh'],
     preferredTop: ['white musk', 'fresh', 'floral'],
-    mood: 'Calm, crisp refinement suited for the office and warm afternoons.',
-    pulsePoints: 'Inner wrists and base of the throat',
   },
   {
     id: 'jummah',
-    label: 'Jummah & Nikah',
-    subtitle: 'Aged Oud + Taif Rose',
     preferredBase: ['oud', 'amber', 'woody'],
     preferredTop: ['rose', 'white musk', 'floral'],
-    mood: 'Classic ceremonial radiance balancing rich agarwood with dewy petals.',
-    pulsePoints: 'Wrists, nape of the neck, and a light touch on cotton or silk cuffs',
   },
   {
     id: 'dusk',
-    label: 'Saffron & Dusk',
-    subtitle: 'Golden Amber + Black Musk',
     preferredBase: ['amber', 'black musk', 'oud'],
     preferredTop: ['black musk', 'rose', 'fresh'],
-    mood: 'Warm spice and dark musk engineered for cool nights and festive gatherings.',
-    pulsePoints: 'Inner elbows, chest, and behind both ears',
   },
 ];
 
@@ -222,6 +208,7 @@ function MeterBar({ label, value }: { label: string; value: number }) {
 
 export function LayeringGuideSection({
   products,
+  text,
   onOpenDetail,
   onAddToCart,
 }: LayeringGuideSectionProps) {
@@ -320,8 +307,11 @@ export function LayeringGuideSection({
     return null;
   }
 
-  const preset =
-    OCCASION_PRESETS.find((o) => o.id === activeOccasion) ?? OCCASION_PRESETS[0];
+  const presets: OccasionPreset[] = OCCASION_PRESETS.map((match, index) => ({
+    ...match,
+    ...text.layeringOccasions[index],
+  }));
+  const preset = presets.find((o) => o.id === activeOccasion) ?? presets[0];
   const [defaultBaseId, defaultTopId] = pickPresetPair(preset);
 
   const selectedBase =
@@ -498,13 +488,13 @@ export function LayeringGuideSection({
           <div className="space-y-2 max-w-2xl">
             <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-[#D4AF63]">
               <Layers className="w-3.5 h-3.5" />
-              <span>Perfumer&apos;s Layering Guide</span>
+              <span>{text.layeringEyebrow}</span>
             </p>
             <h2 className="font-display text-3xl sm:text-4xl lg:text-[2.75rem] font-semibold leading-tight text-[#F9F6F0]">
-              Compose Your Signature Oud &amp; Musk Ritual
+              {text.layeringTitle}
             </h2>
             <p className="text-sm sm:text-base text-[#F9F6F0]/75 leading-relaxed">
-              In traditional Arabic perfumery, concentrated alcohol-free oils bloom richest when layered. Pair a grounding base with a luminous finishing oil to craft a lasting personal trail.
+              {text.layeringIntro}
             </p>
           </div>
 
@@ -514,7 +504,7 @@ export function LayeringGuideSection({
             aria-label="Layering occasions"
             className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 shrink-0"
           >
-            {OCCASION_PRESETS.map((item) => {
+            {presets.map((item) => {
               const active = !isCustomMode && activeOccasion === item.id;
               return (
                 <button

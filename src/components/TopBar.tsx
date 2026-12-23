@@ -6,6 +6,7 @@ import {
   playFlaconAddFeedback,
   setSensoryFeedbackEnabled,
 } from '../lib/sensoryFeedback';
+import type { NavLinkKey, SiteLink } from '../lib/siteContent';
 
 export interface TopBarLabels {
   collection?: string;
@@ -19,6 +20,11 @@ export interface TopBarLabels {
 interface TopBarProps {
   shopName: string;
   navLabels?: TopBarLabels;
+  logoUrl?: string;
+  extraLinks?: SiteLink[];
+  hiddenLinks?: NavLinkKey[];
+  showSoundToggle?: boolean;
+  showAccentToggle?: boolean;
   cartCount: number;
   cartPulseKey?: number;
   activeView: 'store' | 'admin';
@@ -43,6 +49,11 @@ const BAG_BADGE_PARTICLES = [
 export function TopBar({
   shopName,
   navLabels,
+  logoUrl = '',
+  extraLinks = [],
+  hiddenLinks = [],
+  showSoundToggle = true,
+  showAccentToggle = true,
   cartCount,
   cartPulseKey = 0,
   activeView,
@@ -107,7 +118,8 @@ export function TopBar({
 
   useEffect(() => {
     const root = document.documentElement;
-    if (accentTheme === 'burnish') {
+    // With the switch hidden, everyone sees the standard colours.
+    if (accentTheme === 'burnish' && showAccentToggle) {
       root.setAttribute('data-accent', 'burnish');
     } else {
       root.removeAttribute('data-accent');
@@ -117,7 +129,7 @@ export function TopBar({
     } catch {
       // ignore storage errors in private browsing
     }
-  }, [accentTheme]);
+  }, [accentTheme, showAccentToggle]);
 
   const isBurnishGold = accentTheme === 'burnish';
   const toggleAccentTheme = () => {
@@ -125,6 +137,13 @@ export function TopBar({
   };
 
   const [sensoryEnabled, setSensoryEnabled] = useState<boolean>(isSensoryFeedbackEnabled);
+  useEffect(() => {
+    // Hiding the switch also silences the chime for anyone who had turned it on.
+    if (!showSoundToggle && sensoryEnabled) {
+      setSensoryFeedbackEnabled(false);
+      setSensoryEnabled(false);
+    }
+  }, [showSoundToggle, sensoryEnabled]);
   const toggleSensoryFeedback = () => {
     setSensoryEnabled((prev) => {
       const next = !prev;
@@ -155,6 +174,25 @@ export function TopBar({
     fn();
   };
 
+  const navEntries = (
+    [
+      { key: 'collection', label: labelCollection, run: () => onNavigateSection('collection') },
+      { key: 'finder', label: labelFinder, run: onOpenFragranceFinder },
+      { key: 'gifts', label: labelGifts, run: () => onNavigateSection('gift-sets') },
+      { key: 'community', label: labelCommunity, run: () => onNavigateSection('community') },
+      { key: 'admin', label: labelAdmin, run: onOpenShopkeeper },
+    ] satisfies Array<{ key: NavLinkKey; label: string; run: () => void }>
+  ).filter((entry) => !hiddenLinks.includes(entry.key));
+
+  // The full menu needs a wider screen once the shopkeeper adds links of their own.
+  const wide =
+    extraLinks.length > 0
+      ? { show: 'hidden xl:flex', hide: 'xl:hidden' }
+      : { show: 'hidden lg:flex', hide: 'lg:hidden' };
+
+  const linkProps = (url: string) =>
+    /^https?:/i.test(url) ? { target: '_blank', rel: 'noopener noreferrer' } : {};
+
   return (
     <header className="sticky top-0 z-40 bg-[#F9F6F0]/95 backdrop-blur-md border-b border-[#141715]/10 no-print">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
@@ -164,52 +202,44 @@ export function TopBar({
           onClick={() => handleNav(() => onNavigateSection('top'))}
           className="font-display text-2xl font-semibold tracking-tight text-[#141715] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B3B2B] rounded"
         >
-          {shopName}
+          {logoUrl ? (
+            <img src={logoUrl} alt={shopName} className="h-10 w-auto max-w-[180px] object-contain" />
+          ) : (
+            shopName
+          )}
         </button>
 
-        {/* Zone 2: 5 concise single-line nav links */}
-        <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#141715]/75">
-          <button
-            type="button"
-            onClick={() => onNavigateSection('collection')}
-            className="hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {labelCollection}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenFragranceFinder}
-            className="hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {labelFinder}
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigateSection('gift-sets')}
-            className="hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {labelGifts}
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigateSection('community')}
-            className="hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {labelCommunity}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenShopkeeper}
-            className={`hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeView === 'admin' ? 'text-[#0B3B2B] font-semibold underline' : ''
-            }`}
-          >
-            {labelAdmin}
-          </button>
+        {/* Zone 2: single-line nav links */}
+        <nav
+          className={`${wide.show} items-center gap-5 xl:gap-7 min-w-0 overflow-x-auto no-scrollbar text-sm font-medium text-[#141715]/75`}
+        >
+          {navEntries.map((entry) => (
+            <button
+              key={entry.key}
+              type="button"
+              onClick={entry.run}
+              className={`hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                entry.key === 'admin' && activeView === 'admin' ? 'text-[#0B3B2B] font-semibold underline' : ''
+              }`}
+            >
+              {entry.label}
+            </button>
+          ))}
+          {extraLinks.map((link) => (
+            <a
+              key={`${link.label}|${link.url}`}
+              href={link.url}
+              {...linkProps(link.url)}
+              className="hover:text-[#0B3B2B] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              {link.label}
+            </a>
+          ))}
         </nav>
 
         {/* Zone 3: Sound/Haptic toggle + Accent swatch toggle + 1 primary action */}
         <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          {showSoundToggle && (
           <button
             type="button"
             onClick={toggleSensoryFeedback}
@@ -236,7 +266,9 @@ export function TopBar({
               <VolumeX className="w-4 h-4" />
             )}
           </button>
+          )}
 
+          {showAccentToggle && (
           <button
             type="button"
             onClick={toggleAccentTheme}
@@ -265,6 +297,7 @@ export function TopBar({
               {isBurnishGold ? 'Burnish Gold' : 'Emerald'}
             </span>
           </button>
+          )}
 
           <button
             type="button"
@@ -335,7 +368,7 @@ export function TopBar({
             type="button"
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             onClick={() => setMobileMenuOpen((v) => !v)}
-            className="md:hidden p-2 rounded-lg text-[#141715] hover:bg-[#141715]/5 min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer"
+            className={`${wide.hide} p-2 rounded-lg text-[#141715] hover:bg-[#141715]/5 min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer`}
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
@@ -343,42 +376,33 @@ export function TopBar({
       </div>
 
       {mobileMenuOpen && (
-        <div className="md:hidden border-t border-[#141715]/10 bg-[#F9F6F0] px-4 py-3 flex flex-col gap-1">
-          <button
-            type="button"
-            onClick={() => handleNav(() => onNavigateSection('collection'))}
-            className="text-left py-2.5 px-2 text-sm font-medium text-[#141715] hover:bg-[#141715]/5 rounded-md"
-          >
-            {labelCollection}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleNav(onOpenFragranceFinder)}
-            className="text-left py-2.5 px-2 text-sm font-medium text-[#141715] hover:bg-[#141715]/5 rounded-md"
-          >
-            {labelFinder}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleNav(() => onNavigateSection('gift-sets'))}
-            className="text-left py-2.5 px-2 text-sm font-medium text-[#141715] hover:bg-[#141715]/5 rounded-md"
-          >
-            {labelGifts}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleNav(() => onNavigateSection('community'))}
-            className="text-left py-2.5 px-2 text-sm font-medium text-[#141715] hover:bg-[#141715]/5 rounded-md"
-          >
-            {labelCommunity}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleNav(onOpenShopkeeper)}
-            className="text-left py-2.5 px-2 text-sm font-semibold text-[#0B3B2B] hover:bg-[#0B3B2B]/5 rounded-md"
-          >
-            {labelAdmin}
-          </button>
+        <div className={`${wide.hide} border-t border-[#141715]/10 bg-[#F9F6F0] px-4 py-3 flex flex-col gap-1`}>
+          {navEntries.map((entry) => (
+            <button
+              key={entry.key}
+              type="button"
+              onClick={() => handleNav(entry.run)}
+              className={
+                entry.key === 'admin'
+                  ? 'text-left py-2.5 px-2 text-sm font-semibold text-[#0B3B2B] hover:bg-[#0B3B2B]/5 rounded-md'
+                  : 'text-left py-2.5 px-2 text-sm font-medium text-[#141715] hover:bg-[#141715]/5 rounded-md'
+              }
+            >
+              {entry.label}
+            </button>
+          ))}
+          {extraLinks.map((link) => (
+            <a
+              key={`${link.label}|${link.url}`}
+              href={link.url}
+              {...linkProps(link.url)}
+              onClick={() => setMobileMenuOpen(false)}
+              className="text-left py-2.5 px-2 text-sm font-medium text-[#141715] hover:bg-[#141715]/5 rounded-md"
+            >
+              {link.label}
+            </a>
+          ))}
+          {showAccentToggle && (
           <button
             type="button"
             onClick={toggleAccentTheme}
@@ -398,6 +422,8 @@ export function TopBar({
               {isBurnishGold ? 'Burnish Gold' : 'Emerald'}
             </span>
           </button>
+          )}
+          {showSoundToggle && (
           <button
             type="button"
             onClick={toggleSensoryFeedback}
@@ -419,6 +445,7 @@ export function TopBar({
               )}
             </span>
           </button>
+          )}
         </div>
       )}
     </header>

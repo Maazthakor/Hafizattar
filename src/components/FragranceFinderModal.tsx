@@ -3,6 +3,7 @@ import { Compass, ShoppingBag, X } from 'lucide-react';
 import { formatINR } from '../lib/imageUtils';
 import { useFocusTrap } from '../lib/useFocusTrap';
 import type { ProductDTO, ProductVariantDTO } from '../types/store';
+import { PRODUCT_PLACEHOLDER } from '../lib/placeholder';
 
 interface FragranceFinderModalProps {
   products: ProductDTO[];
@@ -226,7 +227,7 @@ export function FragranceFinderModal({
                   >
                     <div className="aspect-[4/3] bg-[#F1ECE1] relative">
                       <img
-                        src={product.images[0]?.url}
+                        src={product.images[0]?.url || PRODUCT_PLACEHOLDER}
                         alt={product.name}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
