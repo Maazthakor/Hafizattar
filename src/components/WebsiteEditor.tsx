@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2, Upload } from 'lucide-react';
 import type { BlogPost } from '../data/blogPosts';
-import { authFetch } from '../lib/firebase';
+import { authFetch } from '../lib/session';
 import { compressImageFile, type ImageOutputType } from '../lib/imageUtils';
 import {
   BLOG_POST_LIMIT,

@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react';
 import { Camera, CheckCircle2, ImagePlus, Mic, Plus, Sparkles, Square, Trash2 } from 'lucide-react';
-import { authFetch } from '../lib/firebase';
+import { authFetch } from '../lib/session';
 import { compressImageFile, formatBytes } from '../lib/imageUtils';
+import { parseVariantRows } from '../lib/catalogRules';
 import type { AISuggestedProduct, CategoryDTO, ProductDTO } from '../types/store';
 
 interface QuickPhotoUploaderProps {
@@ -16,6 +17,8 @@ interface VariantRow {
   price: string;
   compareAtPrice: string;
   stockQuantity: string;
+  /** The stock shown when the editor opened. The server changes stock only by what the shopkeeper edits. */
+  seenStockQuantity?: number;
 }
 
 export function QuickPhotoUploader({
@@ -68,6 +71,7 @@ export function QuickPhotoUploader({
           price: String(v.price),
           compareAtPrice: v.compareAtPrice ? String(v.compareAtPrice) : '',
           stockQuantity: String(v.stockQuantity),
+          seenStockQuantity: v.stockQuantity,
         }))
       : [
           { sizeLabel: '3ml', price: '590', compareAtPrice: '', stockQuantity: '25' },
@@ -226,6 +230,21 @@ export function QuickPhotoUploader({
       setStatusError('Please tick the confirmation box to verify the AI-suggested product details before publishing.');
       return;
     }
+    // Same rules as the server. A blank price or stock is reported here instead of being saved as 499 or 0.
+    const sizes = parseVariantRows(
+      variants.map((v) => ({
+        sizeLabel: v.sizeLabel,
+        price: v.price,
+        compareAtPrice: v.compareAtPrice,
+        stockQuantity: v.stockQuantity,
+        seenStockQuantity: v.seenStockQuantity,
+      })),
+    );
+    if (!sizes.ok) {
+      setStatusError(sizes.error);
+      return;
+    }
+
     setPublishing(true);
     setStatusError('');
     setStatusSuccess('');
@@ -247,12 +266,7 @@ export function QuickPhotoUploader({
         isNewArrival,
         isGiftSet,
         images,
-        variants: variants.map((v) => ({
-          sizeLabel: v.sizeLabel,
-          price: Number(v.price) || 499,
-          compareAtPrice: v.compareAtPrice ? Number(v.compareAtPrice) : null,
-          stockQuantity: Number(v.stockQuantity) || 0,
-        })),
+        variants: sizes.value,
       };
 
       const url = editingProduct

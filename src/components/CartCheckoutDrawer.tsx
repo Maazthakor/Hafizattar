@@ -518,7 +518,7 @@ export function CartCheckoutDrawer({
           }
           throw new Error(
             rzpOrderData.error ||
-              'Online Razorpay checkout is not configured yet. Please pay via UPI Direct.',
+              'Online payment is not available right now. Please pay via UPI Direct or try again later.',
           );
         }
 
@@ -1292,7 +1292,7 @@ export function CartCheckoutDrawer({
                         <div className="text-xs opacity-80 mt-0.5">
                           {razorpayConfigured
                             ? 'Pay securely online via Visa, Mastercard, RuPay, or UPI'
-                            : 'Online gateway needs keys configured'}
+                            : 'Temporarily unavailable right now'}
                         </div>
                       </div>
                     </button>
@@ -1394,14 +1394,14 @@ export function CartCheckoutDrawer({
                     </div>
                   ) : (
                     <p className="text-xs text-[#92400E] bg-[#FEF3C7] px-3 py-2 rounded-lg">
-                      UPI Direct is not available yet because the store UPI ID / QR code has not been set in Store Settings. Please select Razorpay Online.
+                      UPI Direct is not available right now. Please choose another payment method.
                     </p>
                   )
                 )}
 
                 {paymentMethod === 'RAZORPAY' && !razorpayConfigured && (
                   <p className="text-xs text-[#92400E] bg-[#FEF3C7] px-3 py-2 rounded-lg">
-                    Razorpay API keys are not configured in server secrets yet. Select UPI Direct for immediate ordering.
+                    Online card and UPI payment is not available right now. Please choose UPI Direct for immediate ordering.
                   </p>
                 )}
               </div>

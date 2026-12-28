@@ -1798,6 +1798,27 @@ export default function App() {
                 Shopkeeper Studio
               </button>
             </div>
+            {(settings.whatsappNumber.replace(/\D/g, '') || settings.supportEmail) && (
+              <div>
+                {settings.whatsappNumber.replace(/\D/g, '') ? (
+                  <a
+                    href={`https://wa.me/${settings.whatsappNumber.replace(/\D/g, '')}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center min-h-[36px] text-[#F9F6F0]/80 hover:text-white"
+                  >
+                    Contact us on WhatsApp
+                  </a>
+                ) : (
+                  <a
+                    href={`mailto:${settings.supportEmail}`}
+                    className="inline-flex items-center min-h-[36px] text-[#F9F6F0]/80 hover:text-white break-all"
+                  >
+                    Contact us by email
+                  </a>
+                )}
+              </div>
+            )}
             {content.footerLinks.map((link) => (
               <div key={`${link.label}|${link.url}`}>
                 <a
@@ -1848,7 +1869,7 @@ export default function App() {
                 }}
                 className="flex items-center min-h-[36px] text-[#F9F6F0]/75 hover:text-white cursor-pointer"
               >
-                Terms & Conditions
+                Terms of Sale
               </a>
             </div>
           </div>

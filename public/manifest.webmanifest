@@ -1,0 +1,20 @@
+{
+  "name": "Al-Hafiz Perfume — Artisanal Arabic Attars",
+  "short_name": "Al-Hafiz",
+  "description": "Pure aged oud, white musk, Taif rose, and luxury Arabic attar oils with one-minute guest checkout.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F9F6F0",
+  "theme_color": "#0B3B2B",
+  "categories": ["shopping", "lifestyle"],
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

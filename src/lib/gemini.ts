@@ -15,7 +15,7 @@ export async function transcribeShopkeeperVoice(params: {
   mimeType: string;
 }): Promise<string> {
   if (!process.env.GEMINI_API_KEY) {
-    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+    throw new Error('GEMINI_API_KEY is not set on the server. Add it to your .env file (or hosting secrets), then restart the server.');
   }
 
   const audioPart = {
@@ -47,7 +47,7 @@ export async function suggestAttarFromPhotoAndNotes(params: {
   categoriesList: string[];
 }): Promise<AISuggestedProduct> {
   if (!process.env.GEMINI_API_KEY) {
-    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+    throw new Error('GEMINI_API_KEY is not set on the server. Add it to your .env file (or hosting secrets), then restart the server.');
   }
 
   const parts: Array<
@@ -171,7 +171,7 @@ export async function draftCommunityReply(params: {
   shopName?: string;
 }): Promise<string> {
   if (!process.env.GEMINI_API_KEY) {
-    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+    throw new Error('GEMINI_API_KEY is not set on the server. Add it to your .env file (or hosting secrets), then restart the server.');
   }
 
   const response: GenerateContentResponse = await ai.models.generateContent({
@@ -199,7 +199,7 @@ export async function translateProductCopy(params: {
   notes?: string;
 }): Promise<{ english: string; hindi: string; gujarati: string }> {
   if (!process.env.GEMINI_API_KEY) {
-    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+    throw new Error('GEMINI_API_KEY is not set on the server. Add it to your .env file (or hosting secrets), then restart the server.');
   }
 
   const response: GenerateContentResponse = await ai.models.generateContent({

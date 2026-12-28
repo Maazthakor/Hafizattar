@@ -27,6 +27,7 @@ import {
   shopSettings,
 } from './src/db/schema.ts';
 import { ensureSeeded } from './src/db/seed.ts';
+import { syncProductVariants } from './src/db/productVariants.ts';
 import {
   PAYMENT_EXPIRED,
   recordFailedPayment,
@@ -42,6 +43,18 @@ import {
   translateProductCopy,
 } from './src/lib/gemini.ts';
 import { resolveSiteContent, sanitizeSiteContent, type SiteContent } from './src/lib/siteContent.ts';
+import {
+  last10Digits,
+  MAX_STOCK_UNITS,
+  normalizeWhatsappDigits,
+  parsePriceCell,
+  parseStockCell,
+  parseVariantRows,
+  pickUniqueSlug,
+  skuPart,
+  toFiniteNumber,
+  type VariantInput,
+} from './src/lib/catalogRules.ts';
 import {
   calculateOrderTotals,
   lookupIndianPincodeLocation,
@@ -59,7 +72,18 @@ import {
   serializeJsonLd,
   type ImageDimensions,
 } from './src/lib/seo.ts';
-import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  clearAdminSessionCookie,
+  createAdminSessionToken,
+  getAdminCredentials,
+  isAdminAuthConfigured,
+  isSameSiteOrigin,
+  readAdminSession,
+  requireAuth,
+  setAdminSessionCookie,
+  verifyAdminCredentials,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
 
 import { ensureSchemaUpgrades } from './src/db/upgrade.ts';
 
@@ -68,7 +92,6 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const OWNER_EMAIL = (process.env.OWNER_EMAIL || 'thakormaaz@gmail.com').trim().toLowerCase();
 const ALLOWED_ORDER_STATUSES = [
   'Pending',
   'Confirmed',
@@ -86,6 +109,14 @@ function slugify(input: string): string {
       .replace(/^-+|-+$/g, '')
       .slice(0, 70) || `attar-${Date.now()}`
   );
+}
+
+/** A URL slug for a new product, taken from its name and never shared with another product. */
+async function uniqueProductSlug(name: string): Promise<string> {
+  return pickUniqueSlug(slugify(name), async (candidate) => {
+    const [taken] = await db.select({ id: products.id }).from(products).where(eq(products.slug, candidate)).limit(1);
+    return Boolean(taken);
+  });
 }
 
 const EPHEMERAL_PAYMENT_SECRET = crypto.randomBytes(32).toString('hex');
@@ -181,70 +212,31 @@ async function getHydratedProducts(
   }));
 }
 
-async function resolveAdminUser(req: AuthRequest) {
-  const uid = req.user!.uid;
-  const email = (req.user!.email ?? '').trim().toLowerCase();
-  const displayName = (req.user!.name as string | undefined) || email.split('@')[0] || 'Store Owner';
-
-  // Strict single-owner storefront lock: only verified OWNER_EMAIL is allowed.
-  if (email !== OWNER_EMAIL || req.user!.email_verified !== true) {
-    return null;
-  }
-
-  const existingByUid = await db.select().from(adminUsers).where(eq(adminUsers.uid, uid));
-  if (existingByUid.length > 0) {
-    if (existingByUid[0].email.toLowerCase() !== OWNER_EMAIL || existingByUid[0].role !== 'super_admin') {
-      const [promoted] = await db
-        .update(adminUsers)
-        .set({ email: OWNER_EMAIL, role: 'super_admin', displayName })
-        .where(eq(adminUsers.id, existingByUid[0].id))
-        .returning();
-      return promoted;
-    }
-    return existingByUid[0];
-  }
-
-  const existingByEmail = await db.select().from(adminUsers).where(eq(adminUsers.email, OWNER_EMAIL));
-  if (existingByEmail.length > 0) {
-    const [updated] = await db
-      .update(adminUsers)
-      .set({ uid, displayName, role: 'super_admin' })
-      .where(eq(adminUsers.id, existingByEmail[0].id))
-      .returning();
-    return updated;
-  }
-
-  const [created] = await db
-    .insert(adminUsers)
-    .values({
-      uid,
-      email: OWNER_EMAIL,
-      displayName,
-      role: 'super_admin',
-    })
-    .onConflictDoUpdate({
-      target: adminUsers.uid,
-      set: { email: OWNER_EMAIL, displayName, role: 'super_admin' },
-    })
-    .returning();
-  return created;
+/** The store has one admin account, set by ADMIN_USERNAME and ADMIN_PASSWORD. requireAuth has already checked the session. */
+interface StoreAdminUser {
+  id: number;
+  uid: string;
+  email: string;
+  displayName: string;
+  role: string;
+  createdAt: Date;
 }
 
-const requireAdmin = async (req: AuthRequest, res: Response, next: express.NextFunction) => {
-  try {
-    const admin = await resolveAdminUser(req);
-    if (!admin) {
-      res.status(403).json({
-        error: `Access denied. Admin access is strictly restricted to the verified owner email (${OWNER_EMAIL}).`,
-      });
-      return;
-    }
-    (req as AuthRequest & { adminUser?: typeof admin }).adminUser = admin;
-    next();
-  } catch (err) {
-    console.error('Admin verification error:', err);
-    res.status(500).json({ error: 'Unable to verify admin privileges.' });
+const requireAdmin = (req: AuthRequest, res: Response, next: express.NextFunction) => {
+  const session = req.adminSession;
+  if (!session) {
+    res.status(401).json({ error: 'Admin sign-in required.' });
+    return;
   }
+  (req as AuthRequest & { adminUser?: StoreAdminUser }).adminUser = {
+    id: 0,
+    uid: 'store-admin',
+    email: '',
+    displayName: session.username,
+    role: 'super_admin',
+    createdAt: new Date(session.iat * 1000),
+  };
+  next();
 };
 
 class OrderValidationError extends Error {
@@ -363,7 +355,7 @@ const SITE_MEDIA = { hero: 'heroImageUrl', gift: 'giftImageUrl', logo: 'logoImag
 
 const mediaVersion = (value: string) => crypto.createHash('sha1').update(value).digest('hex').slice(0, 12);
 
-function toPublicSettings<T extends { siteContent: Record<string, unknown> }>(row: T | undefined) {
+function toPublicSettings<T extends { siteContent: Record<string, unknown>; whatsappNumber: string }>(row: T | undefined) {
   if (!row) return row;
   const siteContent = { ...row.siteContent };
   for (const [key, field] of Object.entries(SITE_MEDIA)) {
@@ -372,7 +364,7 @@ function toPublicSettings<T extends { siteContent: Record<string, unknown> }>(ro
       siteContent[field] = `/api/site-media/${key}?v=${mediaVersion(value)}`;
     }
   }
-  return { ...row, siteContent };
+  return { ...row, whatsappNumber: normalizeWhatsappDigits(row.whatsappNumber), siteContent };
 }
 
 function buildMetaHeadTags(params: {
@@ -509,7 +501,7 @@ async function injectSeoMeta(
       desc: `Pan-India dispatch timelines, transit estimates, shipping charges, and live order tracking at ${shopName}.`,
     },
     '/terms': {
-      title: `Terms & Conditions — ${shopName}`,
+      title: `Terms of Sale — ${shopName}`,
       desc: `Terms of service, product safety notices, pricing, jurisdiction, and grievance redressal for ${shopName}.`,
     },
   };
@@ -678,12 +670,12 @@ async function startServer() {
     }
     const csp = [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://apis.google.com https://www.gstatic.com",
+      "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' data: https://fonts.gstatic.com",
       "img-src 'self' data: blob: https:",
-      "connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://*.firebaseapp.com https://*.firebaseio.com wss:",
-      "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com https://*.firebaseapp.com https://accounts.google.com",
+      "connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com https://*.googleapis.com wss:",
+      "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com",
       "object-src 'none'",
       "base-uri 'self'",
     ].join('; ');
@@ -1174,6 +1166,7 @@ async function startServer() {
         res.status(400).json({ error: 'Valid mobile number required.' });
         return;
       }
+      const phone10 = last10Digits(rawPhone);
       const customerName = String(req.body?.customerName ?? '').trim().slice(0, 80);
       const itemsSummary = String(req.body?.itemsSummary ?? '').trim().slice(0, 500);
       const subtotal = Math.max(0, Math.round(Number(req.body?.subtotal) || 0));
@@ -1185,7 +1178,7 @@ async function startServer() {
       const [existing] = await db
         .select()
         .from(abandonedCarts)
-        .where(and(eq(abandonedCarts.customerPhone, rawPhone), eq(abandonedCarts.status, 'open')))
+        .where(and(sql`RIGHT(${abandonedCarts.customerPhone}, 10) = ${phone10}`, eq(abandonedCarts.status, 'open')))
         .limit(1);
 
       if (existing) {
@@ -1201,7 +1194,7 @@ async function startServer() {
       } else {
         await db.insert(abandonedCarts).values({
           customerName,
-          customerPhone: rawPhone,
+          customerPhone: phone10,
           itemsSummary,
           subtotal,
           status: 'open',
@@ -1373,7 +1366,12 @@ async function startServer() {
           await tx
             .update(abandonedCarts)
             .set({ status: 'recovered', updatedAt: new Date() })
-            .where(and(eq(abandonedCarts.customerPhone, normalizedPhone), eq(abandonedCarts.status, 'open')));
+            .where(
+              and(
+                sql`RIGHT(${abandonedCarts.customerPhone}, 10) = ${last10Digits(normalizedPhone)}`,
+                eq(abandonedCarts.status, 'open'),
+              ),
+            );
         }
 
         const phoneTail10 = normalizedPhone.length >= 10 ? normalizedPhone.slice(-10) : normalizedPhone;
@@ -1519,8 +1517,9 @@ async function startServer() {
       const keyId = process.env.RAZORPAY_KEY_ID;
       const keySecret = process.env.RAZORPAY_KEY_SECRET;
       if (!keyId || !keySecret) {
-        res.status(401).json({
-          error: 'Razorpay credentials are not configured on the server. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings > Secrets, or choose UPI Direct.',
+        console.error('Razorpay checkout skipped: RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are not set on the server.');
+        res.status(503).json({
+          error: 'Online card and UPI payment is not available right now. Please choose UPI Direct, or try again later.',
         });
         return;
       }
@@ -1578,12 +1577,15 @@ async function startServer() {
           ? Number((error as { statusCode?: number }).statusCode)
           : 500;
       if (statusCode === 401) {
-        res.status(401).json({
-          error: 'Razorpay authentication failed. Verify RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings > Secrets.',
+        console.error('Razorpay rejected the server keys. Check RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Settings > Secrets.');
+        res.status(503).json({
+          error: 'Online payment could not be started right now. Please choose UPI Direct, or try again later.',
         });
         return;
       }
-      res.status(500).json({ error: 'Failed to initialize Razorpay payment order.' });
+      res.status(500).json({
+        error: 'Online payment could not be started right now. Please try again in a moment, or choose UPI Direct.',
+      });
     }
   });
 
@@ -1599,7 +1601,10 @@ async function startServer() {
       const keyId = process.env.RAZORPAY_KEY_ID;
       const keySecret = process.env.RAZORPAY_KEY_SECRET;
       if (!keyId || !keySecret) {
-        res.status(401).json({ error: 'Razorpay credentials are not configured on the server.' });
+        console.error('Razorpay verify skipped: RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are not set on the server.');
+        res.status(503).json({
+          error: 'Online payment is not available right now. Please choose UPI Direct, or try again later.',
+        });
         return;
       }
       if (!orderCode || !paymentToken || !razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
@@ -1843,6 +1848,84 @@ async function startServer() {
     }
   });
 
+  // ==================== ADMIN SIGN-IN (username and password) ====================
+
+  const ADMIN_NOT_CONFIGURED_MSG =
+    'Admin sign-in is not set up yet. Add ADMIN_USERNAME and ADMIN_PASSWORD in your environment settings.';
+  const LOGIN_LOCKED_MSG = 'Too many attempts. Try again in 15 minutes.';
+  const LOGIN_MAX_ATTEMPTS = 5;
+  const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+  const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
+  const loginAttempts = new Map<string, { count: number; firstAttemptAt: number; lockedUntil: number }>();
+
+  app.get('/api/admin/session', (req, res) => {
+    const configured = isAdminAuthConfigured();
+    const session = configured ? readAdminSession(req) : null;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured,
+      authenticated: Boolean(session),
+      username: session?.username,
+    });
+  });
+
+  app.post('/api/admin/login', (req, res) => {
+    if (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(415).json({ error: 'JSON request body required.' });
+      return;
+    }
+    if (!isSameSiteOrigin(req)) {
+      res.status(403).json({ error: 'Blocked: this request did not come from this site.' });
+      return;
+    }
+    if (!isAdminAuthConfigured()) {
+      res.status(503).json({ error: ADMIN_NOT_CONFIGURED_MSG });
+      return;
+    }
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const existing = loginAttempts.get(ip);
+    if (existing && existing.lockedUntil > now) {
+      res.status(429).json({ error: LOGIN_LOCKED_MSG });
+      return;
+    }
+    const username = typeof req.body.username === 'string' ? req.body.username.trim() : '';
+    const password = typeof req.body.password === 'string' ? req.body.password : '';
+    if (!verifyAdminCredentials(username, password)) {
+      let entry = existing;
+      if (!entry || (entry.lockedUntil > 0 && entry.lockedUntil <= now) || now - entry.firstAttemptAt > LOGIN_WINDOW_MS) {
+        entry = { count: 0, firstAttemptAt: now, lockedUntil: 0 };
+      }
+      entry.count += 1;
+      if (entry.count >= LOGIN_MAX_ATTEMPTS) {
+        entry.lockedUntil = now + LOGIN_LOCKOUT_MS;
+        loginAttempts.set(ip, entry);
+        res.status(429).json({ error: LOGIN_LOCKED_MSG });
+        return;
+      }
+      loginAttempts.set(ip, entry);
+      res.status(401).json({ error: 'Invalid username or password.' });
+      return;
+    }
+    loginAttempts.delete(ip);
+    const creds = getAdminCredentials();
+    if (!creds) {
+      res.status(503).json({ error: ADMIN_NOT_CONFIGURED_MSG });
+      return;
+    }
+    setAdminSessionCookie(res, createAdminSessionToken(creds.username), req.secure);
+    res.json({ ok: true, username: creds.username });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    if (!isSameSiteOrigin(req)) {
+      res.status(403).json({ error: 'Blocked: this request did not come from this site.' });
+      return;
+    }
+    clearAdminSessionCookie(res, req.secure);
+    res.json({ ok: true });
+  });
+
   // ==================== ADMIN & SHOPKEEPER APIs ====================
 
   app.get('/api/admin/dashboard', requireAuth, requireAdmin, async (req, res) => {
@@ -2024,16 +2107,14 @@ async function startServer() {
         return;
       }
 
-      const baseSlug = slugify(name);
-      const uniqueSlug = `${baseSlug}-${Math.floor(100 + Math.random() * 899)}`;
       const categoryId = body.categoryId ? Number(body.categoryId) : null;
       const imagesInput = Array.isArray(body.images) ? body.images : [];
-      const variantsInput = Array.isArray(body.variants) ? body.variants : [];
-
-      if (variantsInput.length === 0) {
-        res.status(400).json({ error: 'Add at least one size and price.' });
+      const parsedVariants = parseVariantRows(body.variants);
+      if (!parsedVariants.ok) {
+        res.status(400).json({ error: parsedVariants.error });
         return;
       }
+      const uniqueSlug = await uniqueProductSlug(name);
 
       const created = await db.transaction(async (tx) => {
         const [prod] = await tx
@@ -2074,16 +2155,7 @@ async function startServer() {
           );
         }
 
-        await tx.insert(productVariants).values(
-          variantsInput.map((v: { sizeLabel?: string; price?: number; compareAtPrice?: number | null; stockQuantity?: number }) => ({
-            productId: prod.id,
-            sizeLabel: String(v.sizeLabel || '6ml'),
-            price: Math.max(1, Math.round(Number(v.price) || 499)),
-            compareAtPrice: v.compareAtPrice ? Math.round(Number(v.compareAtPrice)) : null,
-            stockQuantity: Math.max(0, Math.round(Number(v.stockQuantity) ?? 20)),
-            sku: `AHP-${prod.id}-${String(v.sizeLabel || '6ML').toUpperCase().replace(/[^A-Z0-9]/g, '')}`,
-          })),
-        );
+        await syncProductVariants(tx, prod.id, parsedVariants.value);
 
         return prod;
       });
@@ -2105,6 +2177,16 @@ async function startServer() {
       if (!id || !name || !description) {
         res.status(400).json({ error: 'Valid product ID, name, and description required.' });
         return;
+      }
+      // Sizes are checked before anything is saved, so a bad price or stock never half-saves the product.
+      let sizesToSave: VariantInput[] | null = null;
+      if (body.variants !== undefined) {
+        const parsedSizes = parseVariantRows(body.variants);
+        if (!parsedSizes.ok) {
+          res.status(400).json({ error: parsedSizes.error });
+          return;
+        }
+        sizesToSave = parsedSizes.value;
       }
 
       await db.transaction(async (tx) => {
@@ -2151,18 +2233,9 @@ async function startServer() {
           }
         }
 
-        if (Array.isArray(body.variants) && body.variants.length > 0) {
-          await tx.delete(productVariants).where(eq(productVariants.productId, id));
-          await tx.insert(productVariants).values(
-            body.variants.map((v: { sizeLabel?: string; price?: number; compareAtPrice?: number | null; stockQuantity?: number }) => ({
-              productId: id,
-              sizeLabel: String(v.sizeLabel || '6ml'),
-              price: Math.max(1, Math.round(Number(v.price) || 499)),
-              compareAtPrice: v.compareAtPrice ? Math.round(Number(v.compareAtPrice)) : null,
-              stockQuantity: Math.max(0, Math.round(Number(v.stockQuantity) ?? 20)),
-              sku: `AHP-${id}-${String(v.sizeLabel || '6ML').toUpperCase().replace(/[^A-Z0-9]/g, '')}`,
-            })),
-          );
+        if (sizesToSave) {
+          // Sizes are updated in place, so past orders and the stock history keep pointing at the right size.
+          await syncProductVariants(tx, id, sizesToSave);
         }
       });
 
@@ -2189,7 +2262,7 @@ async function startServer() {
         .insert(products)
         .values({
           name: `${orig.name} (Reserve)`,
-          slug: `${slugify(orig.name)}-${Math.floor(100 + Math.random() * 899)}`,
+          slug: await uniqueProductSlug(`${orig.name} Reserve`),
           description: orig.description,
           categoryId: orig.categoryId,
           fragranceFamily: orig.fragranceFamily,
@@ -2226,7 +2299,7 @@ async function startServer() {
             price: v.price,
             compareAtPrice: v.compareAtPrice,
             stockQuantity: v.stockQuantity,
-            sku: `AHP-${copy.id}-${v.sizeLabel.toUpperCase()}`,
+            sku: `AHP-${copy.id}-${skuPart(v.sizeLabel)}`,
           })),
         );
       }
@@ -2263,37 +2336,56 @@ async function startServer() {
       const catByName = new Map(cats.map((c) => [c.name.toLowerCase(), c.id]));
 
       let importedCount = 0;
-      for (const row of rows.slice(0, 100)) {
-        const name = String(row.name ?? '').trim();
-        if (!name) continue;
+      const skipped: Array<{ row: number; name: string; reason: string }> = [];
+      for (const [index, row] of rows.slice(0, 100).entries()) {
+        const name = String(row?.name ?? '').trim();
+        const lineNumber = index + 2; // line 1 of the CSV is the header
+        if (!name) {
+          skipped.push({ row: lineNumber, name: '', reason: 'No product name.' });
+          continue;
+        }
+        // A bad price or stock skips the row and says why. It is never replaced with a made-up default.
+        const price6ml = parsePriceCell(row.price6ml);
+        if (!price6ml.ok) {
+          skipped.push({ row: lineNumber, name, reason: `6ml price: ${price6ml.error}` });
+          continue;
+        }
+        const stock = parseStockCell(row.stock, 20);
+        if (!stock.ok) {
+          skipped.push({ row: lineNumber, name, reason: `Stock: ${stock.error}` });
+          continue;
+        }
         const catId = catByName.get(String(row.category ?? '').trim().toLowerCase()) ?? cats[0]?.id ?? null;
-        const [prod] = await db
-          .insert(products)
-          .values({
-            name,
-            slug: `${slugify(name)}-${Math.floor(100 + Math.random() * 899)}`,
-            description: String(row.description || 'Pure artisanal Arabic attar perfume oil.'),
-            categoryId: catId,
-            fragranceFamily: String(row.fragranceFamily || 'Oud'),
-            intensity: String(row.intensity || 'Balanced'),
-            topNotes: String(row.topNotes || 'Saffron'),
-            middleNotes: String(row.middleNotes || 'Damask Rose'),
-            baseNotes: String(row.baseNotes || 'Aged Oud, Sandalwood'),
-            isNewArrival: true,
-            isActive: true,
-          })
-          .returning();
-
-        const basePrice6ml = Math.max(100, Number(row.price6ml) || 950);
-        await db.insert(productVariants).values([
-          { productId: prod.id, sizeLabel: '3ml', price: Math.round(basePrice6ml * 0.56), stockQuantity: Number(row.stock) || 20, sku: `CSV-${prod.id}-3` },
-          { productId: prod.id, sizeLabel: '6ml', price: basePrice6ml, stockQuantity: Number(row.stock) || 20, sku: `CSV-${prod.id}-6` },
-          { productId: prod.id, sizeLabel: '12ml', price: Math.round(basePrice6ml * 1.85), stockQuantity: Number(row.stock) || 15, sku: `CSV-${prod.id}-12` },
-        ]);
+        const uniqueSlug = await uniqueProductSlug(name);
+        const base = price6ml.value;
+        await db.transaction(async (tx) => {
+          const [prod] = await tx
+            .insert(products)
+            .values({
+              name,
+              slug: uniqueSlug,
+              description: String(row.description || 'Pure artisanal Arabic attar perfume oil.'),
+              categoryId: catId,
+              fragranceFamily: String(row.fragranceFamily || 'Oud'),
+              intensity: String(row.intensity || 'Balanced'),
+              // Notes stay blank unless the CSV gives them. Invented notes would be published as product facts.
+              topNotes: String(row.topNotes ?? '').trim(),
+              middleNotes: String(row.middleNotes ?? '').trim(),
+              baseNotes: String(row.baseNotes ?? '').trim(),
+              isNewArrival: true,
+              isActive: true,
+            })
+            .returning();
+          await syncProductVariants(tx, prod.id, [
+            { sizeLabel: '3ml', price: Math.round(base * 0.56), compareAtPrice: null, stockQuantity: stock.value, seenStockQuantity: null },
+            { sizeLabel: '6ml', price: base, compareAtPrice: null, stockQuantity: stock.value, seenStockQuantity: null },
+            { sizeLabel: '12ml', price: Math.round(base * 1.85), compareAtPrice: null, stockQuantity: stock.value, seenStockQuantity: null },
+          ]);
+        });
         importedCount += 1;
       }
 
-      res.json({ importedCount });
+      res.json({ importedCount, skipped });
     } catch (error) {
       console.error('Bulk CSV import error:', error);
       res.status(500).json({ error: 'Unable to import CSV rows.' });
@@ -2447,21 +2539,49 @@ async function startServer() {
   app.patch('/api/admin/inventory/:variantId', requireAuth, requireAdmin, async (req, res) => {
     try {
       const variantId = Number(req.params.variantId);
-      const stockQuantity = Math.max(0, Math.round(Number(req.body?.stockQuantity) ?? 0));
-      const [variant] = await db.select().from(productVariants).where(eq(productVariants.id, variantId));
-      if (!variant) {
+      const hasSet = req.body?.stockQuantity !== undefined && req.body?.stockQuantity !== null;
+      const hasAdjust = req.body?.adjustBy !== undefined && req.body?.adjustBy !== null;
+      const setTo = toFiniteNumber(req.body?.stockQuantity);
+      const adjustBy = toFiniteNumber(req.body?.adjustBy);
+      if (!Number.isInteger(variantId) || variantId <= 0 || hasSet === hasAdjust) {
+        res.status(400).json({ error: 'Send either a stock count or a stock change, not both.' });
+        return;
+      }
+      if (hasSet && (!Number.isInteger(setTo) || setTo < 0 || setTo > MAX_STOCK_UNITS)) {
+        res.status(400).json({ error: 'Stock must be a whole number, 0 or more.' });
+        return;
+      }
+      if (hasAdjust && (!Number.isInteger(adjustBy) || adjustBy === 0 || Math.abs(adjustBy) > MAX_STOCK_UNITS)) {
+        res.status(400).json({ error: 'A stock change must be a whole number other than 0.' });
+        return;
+      }
+
+      const result = await db.transaction(async (tx) => {
+        // Lock the row, so the change lands on the stock that is there now, not on an earlier reading.
+        const [variant] = await tx
+          .select()
+          .from(productVariants)
+          .where(eq(productVariants.id, variantId))
+          .for('update');
+        if (!variant) return null;
+        const after = hasSet ? setTo : Math.max(0, variant.stockQuantity + adjustBy);
+        const change = after - variant.stockQuantity;
+        if (change !== 0) {
+          await tx.update(productVariants).set({ stockQuantity: after }).where(eq(productVariants.id, variantId));
+          await tx.insert(inventoryLogs).values({
+            productId: variant.productId,
+            variantId,
+            changeAmount: change,
+            reason: hasSet ? 'Shopkeeper stock adjustment' : 'Shopkeeper quick restock',
+          });
+        }
+        return { stockQuantity: after };
+      });
+      if (!result) {
         res.status(404).json({ error: 'Variant not found.' });
         return;
       }
-      const delta = stockQuantity - variant.stockQuantity;
-      await db.update(productVariants).set({ stockQuantity }).where(eq(productVariants.id, variantId));
-      await db.insert(inventoryLogs).values({
-        productId: variant.productId,
-        variantId,
-        changeAmount: delta,
-        reason: 'Shopkeeper stock adjustment',
-      });
-      res.json({ updated: true, stockQuantity });
+      res.json({ updated: true, stockQuantity: result.stockQuantity });
     } catch (error) {
       console.error('Inventory update error:', error);
       res.status(500).json({ error: 'Unable to update stock.' });
@@ -2703,7 +2823,7 @@ async function startServer() {
         .set({
           shopName: cleanText(body.shopName, existing.shopName, 80) || existing.shopName,
           tagline: cleanText(body.tagline, existing.tagline, 180),
-          whatsappNumber: String(body.whatsappNumber ?? existing.whatsappNumber).replace(/\D/g, '').slice(0, 15),
+          whatsappNumber: normalizeWhatsappDigits(body.whatsappNumber ?? existing.whatsappNumber),
           phoneDisplay: cleanText(body.phoneDisplay, existing.phoneDisplay, 40),
           supportEmail: cleanText(body.supportEmail, existing.supportEmail, 120),
           address: cleanText(body.address, existing.address, 300),
@@ -2761,36 +2881,17 @@ async function startServer() {
     }
   });
 
-  // Admin Access Management — locked strictly to sole owner email
-  app.post('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
-    const email = String(req.body?.email ?? '').trim().toLowerCase();
-    if (email !== OWNER_EMAIL) {
-      res.status(403).json({
-        error: `Only ${OWNER_EMAIL} is permitted as the storefront admin email. Additional admin emails are disabled.`,
-      });
-      return;
-    }
-    res.status(200).json({ message: 'Owner account is already active.' });
+  // Admin accounts: the store has one admin, set by ADMIN_USERNAME and ADMIN_PASSWORD.
+  app.post('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
+    res.status(403).json({
+      error: 'Additional admin accounts are disabled. The store has one admin, set by ADMIN_USERNAME and ADMIN_PASSWORD.',
+    });
   });
 
-  app.delete('/api/admin/users/:id', requireAuth, requireAdmin, async (req, res) => {
-    try {
-      const currentAdmin = (req as AuthRequest & { adminUser?: typeof adminUsers.$inferSelect }).adminUser;
-      if (currentAdmin?.role !== 'super_admin') {
-        res.status(403).json({ error: 'Only the Super Admin can remove store admins.' });
-        return;
-      }
-      const id = Number(req.params.id);
-      if (currentAdmin.id === id) {
-        res.status(400).json({ error: 'You cannot remove your own active Super Admin account.' });
-        return;
-      }
-      await db.delete(adminUsers).where(eq(adminUsers.id, id));
-      res.json({ deleted: true });
-    } catch (error) {
-      console.error('Delete admin user error:', error);
-      res.status(500).json({ error: 'Unable to remove admin user.' });
-    }
+  app.delete('/api/admin/users/:id', requireAuth, requireAdmin, (_req, res) => {
+    res.status(403).json({
+      error: 'Additional admin accounts are disabled. The store has one admin, set by ADMIN_USERNAME and ADMIN_PASSWORD.',
+    });
   });
 
   // Vite Middleware (Dev) or Static Assets (Prod) with SEO meta injection for /, /product/:slug & policy routes

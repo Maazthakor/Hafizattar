@@ -20,7 +20,7 @@ const POLICY_HEADINGS = {
   refund: { Icon: FileCheck2, kicker: 'Consumer Policy', title: 'Refund, Return & Cancellation Policy' },
   shipping: { Icon: Truck, kicker: 'Fulfillment & Delivery', title: 'Shipping & Delivery Policy' },
   privacy: { Icon: ShieldCheck, kicker: 'Data Protection (DPDP Act, 2023)', title: 'Privacy Policy' },
-  terms: { Icon: Scale, kicker: 'E-Commerce Terms & Disclosures', title: 'Terms & Conditions' },
+  terms: { Icon: Scale, kicker: 'E-Commerce Terms & Disclosures', title: 'Terms of Sale' },
 };
 
 interface PolicyModalProps {
@@ -35,7 +35,7 @@ const POLICY_TABS: Array<{ id: PolicyKey; label: string }> = [
   { id: 'refund', label: 'Refunds & Returns' },
   { id: 'shipping', label: 'Shipping' },
   { id: 'privacy', label: 'Privacy' },
-  { id: 'terms', label: 'Terms & Legal' },
+  { id: 'terms', label: 'Terms of Sale' },
 ];
 
 function PolicySection({

@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -22,10 +21,11 @@ import {
   Upload,
   Warehouse,
 } from 'lucide-react';
-import { auth, authFetch, logOut, signInWithGoogle } from '../lib/firebase';
+import { authFetch, getAdminSession, loginAdmin, logOut } from '../lib/session';
 import { formatINR } from '../lib/imageUtils';
 import { PRODUCT_PLACEHOLDER } from '../lib/placeholder';
 import { calculateInclusiveGst } from '../lib/storeLogic';
+import { parseCsv, toCsvCell } from '../lib/csv';
 import type {
   AbandonedCartDTO,
   AdminUserDTO,
@@ -82,8 +82,13 @@ export function ShopkeeperDashboard({
   onBackToStore,
   onCatalogMutated,
 }: ShopkeeperDashboardProps) {
-  const [user, setUser] = useState<User | null>(auth.currentUser);
+  const [sessionUser, setSessionUser] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authConfigured, setAuthConfigured] = useState(true);
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -147,8 +152,10 @@ export function ShopkeeperDashboard({
   const leaveToStore = () => {
     if (confirmLeave()) onBackToStore();
   };
-  const signOut = () => {
-    if (confirmLeave()) logOut();
+  const signOut = async () => {
+    if (!confirmLeave()) return;
+    await logOut();
+    setSessionUser(null);
   };
 
   const showToast = (msg: string) => {
@@ -157,19 +164,50 @@ export function ShopkeeperDashboard({
   };
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setUser(u);
-      setAuthReady(true);
-    });
-    return unsub;
+    let cancelled = false;
+    getAdminSession()
+      .then((status) => {
+        if (cancelled) return;
+        setAuthConfigured(status.configured);
+        setSessionUser(status.authenticated ? (status.username ?? 'admin') : null);
+      })
+      .catch(() => {
+        if (!cancelled) setSessionUser(null);
+      })
+      .finally(() => {
+        if (!cancelled) setAuthReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
+  const handleLoginSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (loginBusy || !authConfigured) return;
+    setLoginBusy(true);
+    setLoginError('');
+    try {
+      const result = await loginAdmin(loginUsername, loginPassword);
+      setLoginPassword('');
+      setSessionUser(result.username);
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Unable to sign in right now.');
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
   const loadDashboard = async () => {
-    if (!auth.currentUser) return;
+    if (!sessionUser) return;
     setLoading(true);
     setError('');
     try {
       const res = await authFetch('/api/admin/dashboard');
+      if (res.status === 401) {
+        setSessionUser(null);
+        throw new Error('Your admin sign-in has ended. Please sign in again.');
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not load dashboard.');
       setCurrentAdmin(data.currentAdmin);
@@ -191,10 +229,10 @@ export function ShopkeeperDashboard({
   };
 
   useEffect(() => {
-    if (authReady && user) {
+    if (authReady && sessionUser) {
       loadDashboard();
     }
-  }, [authReady, user]);
+  }, [authReady, sessionUser]);
 
   const handleOrderStatus = async (
     orderId: number,
@@ -273,18 +311,21 @@ export function ShopkeeperDashboard({
       await loadDashboard();
       onCatalogMutated();
       showToast('Product deleted.');
+    } else {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || 'Could not delete the product.');
     }
   };
 
   const handleBulkCsvImport = async () => {
-    const lines = csvText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (lines.length < 2) return;
-    const headers = lines[0].split(',').map((h) => h.trim());
-    const rows = lines.slice(1).map((line) => {
-      const cols = line.split(',');
+    // A real CSV reader: a description with commas or quotes stays in its own column.
+    const table = parseCsv(csvText);
+    if (table.length < 2) {
+      showToast('Paste a header row and at least one product row first.');
+      return;
+    }
+    const headers = table[0].map((h) => h.trim());
+    const rows = table.slice(1).map((cols) => {
       const obj: Record<string, string> = {};
       headers.forEach((h, idx) => {
         obj[h] = (cols[idx] ?? '').trim();
@@ -295,20 +336,28 @@ export function ShopkeeperDashboard({
       method: 'POST',
       body: JSON.stringify({ rows }),
     });
-    if (res.ok) {
-      setShowCsvModal(false);
-      await loadDashboard();
-      onCatalogMutated();
-      showToast(`Imported ${rows.length} product(s).`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.error || 'Could not import the CSV.');
+      return;
     }
+    setShowCsvModal(false);
+    await loadDashboard();
+    onCatalogMutated();
+    const skipped: Array<{ row: number; reason: string }> = Array.isArray(data.skipped) ? data.skipped : [];
+    const skipNote = skipped.length
+      ? ` ${skipped.length} row(s) skipped. First: line ${skipped[0].row}, ${skipped[0].reason}`
+      : '';
+    showToast(`Imported ${data.importedCount ?? 0} product(s).${skipNote}`);
   };
 
   const handleExportSalesCsv = () => {
     const header = 'OrderCode,Customer,Phone,City,TotalINR,PaymentMethod,PaymentStatus,OrderStatus,Date\n';
     const body = orders
-      .map(
-        (o) =>
-          `${o.orderCode},"${o.customerName}",${o.customerPhone},"${o.city}",${o.totalAmount},${o.paymentMethod},${o.paymentStatus},${o.orderStatus},${o.createdAt}`,
+      .map((o) =>
+        [o.orderCode, o.customerName, o.customerPhone, o.city, o.totalAmount, o.paymentMethod, o.paymentStatus, o.orderStatus, o.createdAt]
+          .map(toCsvCell)
+          .join(','),
       )
       .join('\n');
     const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8;' });
@@ -328,7 +377,7 @@ export function ShopkeeperDashboard({
     );
   }
 
-  if (!user) {
+  if (!sessionUser) {
     return (
       <div className="min-h-[75vh] flex items-center justify-center p-4">
         <div className="bg-[#FFFFFF] border border-[#141715]/12 rounded-2xl max-w-md w-full p-8 text-center space-y-5 shadow-sm">
@@ -340,16 +389,52 @@ export function ShopkeeperDashboard({
               Shopkeeper Studio
             </h1>
             <p className="text-sm text-[#141715]/65 mt-2 leading-relaxed">
-              Sign in with the authorized store owner Google account (<span className="font-mono text-xs text-[#141715]">thakormaaz@gmail.com</span>) to edit header, footer, products, stock, and orders.
+              Sign in to edit header, footer, products, stock, and orders.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => signInWithGoogle()}
-            className="w-full py-3 px-4 text-sm font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-xl hover:bg-[#092A20] cursor-pointer"
-          >
-            Sign in with Google
-          </button>
+          {!authConfigured ? (
+            <p className="text-sm text-[#991B1B] leading-relaxed">
+              Admin sign-in is not set up yet. Add ADMIN_USERNAME and ADMIN_PASSWORD in your environment settings.
+            </p>
+          ) : null}
+          <form className="space-y-3 text-left" onSubmit={handleLoginSubmit}>
+            <label className="block text-xs font-semibold text-[#141715]/70">
+              Username
+              <input
+                type="text"
+                autoComplete="username"
+                value={loginUsername}
+                onChange={(e) => setLoginUsername(e.target.value)}
+                disabled={!authConfigured || loginBusy}
+                required
+                className="mt-1 w-full px-3 py-2.5 text-sm font-normal text-[#141715] bg-[#FFFFFF] border border-[#141715]/20 rounded-xl focus:outline-none focus:border-[#0B3B2B]"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-[#141715]/70">
+              Password
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                disabled={!authConfigured || loginBusy}
+                required
+                className="mt-1 w-full px-3 py-2.5 text-sm font-normal text-[#141715] bg-[#FFFFFF] border border-[#141715]/20 rounded-xl focus:outline-none focus:border-[#0B3B2B]"
+              />
+            </label>
+            {loginError ? (
+              <p role="alert" className="text-sm text-[#991B1B] leading-relaxed">
+                {loginError}
+              </p>
+            ) : null}
+            <button
+              type="submit"
+              disabled={!authConfigured || loginBusy}
+              className="w-full py-3 px-4 text-sm font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-xl hover:bg-[#092A20] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            >
+              {loginBusy ? 'Signing in...' : 'Sign in'}
+            </button>
+          </form>
           <button
             type="button"
             onClick={onBackToStore}
@@ -362,42 +447,6 @@ export function ShopkeeperDashboard({
     );
   }
 
-  if ((user.email ?? '').trim().toLowerCase() !== 'thakormaaz@gmail.com') {
-    return (
-      <div className="min-h-[75vh] flex items-center justify-center p-4">
-        <div className="bg-[#FFFFFF] border border-[#991B1B]/25 rounded-2xl max-w-md w-full p-8 text-center space-y-5 shadow-sm">
-          <h1 className="font-display text-2xl font-semibold text-[#991B1B]">
-            Access Denied
-          </h1>
-          <p className="text-sm text-[#141715]/75 leading-relaxed">
-            Signed in as <span className="font-mono text-xs">{user.email}</span>. This storefront admin panel is strictly locked to <span className="font-mono text-xs font-semibold">thakormaaz@gmail.com</span> only.
-          </p>
-          <div className="flex flex-col gap-2.5">
-            <button
-              type="button"
-              onClick={async () => {
-                await logOut();
-                await signInWithGoogle();
-              }}
-              className="w-full py-2.5 px-4 text-sm font-semibold bg-[#0B3B2B] text-[#F9F6F0] rounded-xl hover:bg-[#092A20] cursor-pointer"
-            >
-              Switch Google Account
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await logOut();
-                onBackToStore();
-              }}
-              className="text-xs font-medium text-[#141715]/65 hover:text-[#141715] underline cursor-pointer"
-            >
-              Sign Out & Return to Storefront
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   const totalRevenue = orders
     .filter((o) => o.orderStatus !== 'Cancelled')
@@ -435,7 +484,7 @@ export function ShopkeeperDashboard({
           <div className="font-display text-2xl font-semibold text-[#D4AF63]">
             {settings?.shopName ?? 'Al-Hafiz Perfume'}
           </div>
-          <div className="text-xs text-[#F9F6F0]/60 mt-1 truncate">{user.email}</div>
+          <div className="text-xs text-[#F9F6F0]/60 mt-1 truncate">{sessionUser}</div>
         </div>
 
         <nav className="mt-5 space-y-1 flex-1">
@@ -1156,7 +1205,7 @@ export function ShopkeeperDashboard({
                             onClick={async () => {
                               await authFetch(`/api/admin/inventory/${v.id}`, {
                                 method: 'PATCH',
-                                body: JSON.stringify({ stockQuantity: v.stockQuantity + 10 }),
+                                body: JSON.stringify({ adjustBy: 10 }),
                               });
                               await loadDashboard();
                               onCatalogMutated();
@@ -1831,11 +1880,10 @@ export function ShopkeeperDashboard({
 
             <div className="bg-[#FFFFFF] border border-[#0B3B2B]/20 rounded-xl p-6 space-y-2">
               <h2 className="font-display text-xl font-semibold text-[#141715]">
-                Owner Access Lock
+                Admin Access
               </h2>
               <p className="text-xs text-[#141715]/70 leading-relaxed">
-                Admin access for this storefront is strictly restricted to the verified Google account{' '}
-                <span className="font-mono font-semibold text-[#0B3B2B]">thakormaaz@gmail.com</span>. No other email can sign in to the Shopkeeper Studio or modify store settings.
+                Only the store admin can sign in to the Shopkeeper Studio. The admin username and password are set in your environment settings (ADMIN_USERNAME and ADMIN_PASSWORD), never in the app&apos;s code.
               </p>
             </div>
           </div>

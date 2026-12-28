@@ -40,7 +40,6 @@ export default defineConfig(() => {
             groups: [
               { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
               { name: 'vendor-motion', test: /node_modules[\\/](motion|framer-motion)[\\/]/ },
-              { name: 'vendor-firebase', test: /node_modules[\\/](@?firebase)[\\/]/ },
             ],
           },
         },
