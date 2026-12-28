@@ -1282,6 +1282,11 @@ async function startServer() {
         res.status(400).json({ error: 'Razorpay online checkout is currently disabled. Please select UPI Direct.' });
         return;
       }
+      if (paymentMethod === 'RAZORPAY' && !(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET)) {
+        // Refuse before any stock is taken, so no order is held while Razorpay is not set up.
+        res.status(400).json({ error: 'Online payment is not set up yet. Please try again later.' });
+        return;
+      }
       if (
         paymentMethod === 'UPI' &&
         !String(settingsRow?.upiId ?? '').trim() &&

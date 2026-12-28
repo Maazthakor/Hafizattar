@@ -280,7 +280,22 @@ export function respondOfflineConcierge(rawMessage: string, ctx: ConciergeContex
     if (settings.razorpayEnabled) methods.push('Razorpay (UPI, Cards, Netbanking)');
     if (settings.upiId.trim()) methods.push('UPI Direct');
     if (settings.codEnabled) methods.push('Cash on Delivery (COD)');
-    const summary = methods.length ? methods.join(', ') : 'Online checkout';
+    if (methods.length === 0) {
+      return {
+        text: pickText(
+          lang,
+          'Online ordering is not open yet, so payment options are not available right now. Please check back soon.',
+          'ऑनलाइन ऑर्डर अभी शुरू नहीं हुआ है, इसलिए अभी भुगतान विकल्प उपलब्ध नहीं हैं। कृपया बाद में फिर देखें।',
+          'ઓનલાઇન ઓર્ડર હજી શરૂ થયા નથી, તેથી અત્યારે પેમેન્ટ વિકલ્પો ઉપલબ્ધ નથી. કૃપા કરીને થોડી વાર પછી ફરી તપાસો.',
+        ),
+        productIds: [],
+        quickReplies: QUICK_REPLIES[lang],
+        suggestedAction: 'none',
+        suggestWhatsApp: false,
+        intent: 'payment',
+      };
+    }
+    const summary = methods.join(', ');
     return {
       text: pickText(
         lang,

@@ -141,9 +141,13 @@ export function CartCheckoutDrawer({
   const [dictationError, setDictationError] = useState('');
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const speechSupported = Boolean(getSpeechRecognitionCtor());
-  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'RAZORPAY' | 'COD'>(
-    settings.razorpayEnabled && razorpayConfigured ? 'RAZORPAY' : 'UPI',
-  );
+  const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'RAZORPAY' | 'COD'>(() => {
+    // Start on a method that can actually be used.
+    if (settings.razorpayEnabled && razorpayConfigured) return 'RAZORPAY';
+    if (settings.upiId?.trim() || settings.upiQrImageUrl?.trim()) return 'UPI';
+    if (settings.codEnabled) return 'COD';
+    return 'UPI';
+  });
   const [upiReference, setUpiReference] = useState('');
   const [upiCopied, setUpiCopied] = useState(false);
   const [upiQrDataUrl, setUpiQrDataUrl] = useState('');
@@ -283,6 +287,10 @@ export function CartCheckoutDrawer({
   const hasCustomQr = Boolean(settings.upiQrImageUrl?.trim());
   const hasUpiId = Boolean(settings.upiId?.trim());
   const isUpiAvailable = hasUpiId || hasCustomQr;
+  // Which payment options can be used right now. If none can, the checkout says so and cannot place an order.
+  const isRazorpayAvailable = Boolean(settings.razorpayEnabled && razorpayConfigured);
+  const isCodAvailable = Boolean(settings.codEnabled);
+  const isAnyPaymentAvailable = isRazorpayAvailable || isUpiAvailable || isCodAvailable;
 
   const buildUpiPayUri = (amountInr: number, note: string) => {
     const pa = settings.upiId.trim();
@@ -1276,7 +1284,7 @@ export function CartCheckoutDrawer({
                   Payment Method
                 </label>
                 <div className="grid grid-cols-1 gap-2.5">
-                  {settings.razorpayEnabled && (
+                  {isRazorpayAvailable && (
                     <button
                       type="button"
                       onClick={() => setPaymentMethod('RAZORPAY')}
@@ -1298,6 +1306,7 @@ export function CartCheckoutDrawer({
                     </button>
                   )}
 
+                  {isUpiAvailable && (
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('UPI')}
@@ -1315,6 +1324,7 @@ export function CartCheckoutDrawer({
                       </div>
                     </div>
                   </button>
+                  )}
 
                   {settings.codEnabled && (
                     <button
@@ -1336,6 +1346,12 @@ export function CartCheckoutDrawer({
                     </button>
                   )}
                 </div>
+
+                {!isAnyPaymentAvailable && (
+                  <p className="text-xs text-[#92400E] bg-[#FEF3C7] px-3 py-2 rounded-lg">
+                    Online ordering is not open yet. Please check back soon.
+                  </p>
+                )}
 
                 {paymentMethod === 'UPI' && (
                   isUpiAvailable ? (
@@ -1455,11 +1471,13 @@ export function CartCheckoutDrawer({
                 <button
                   type="submit"
                   form="guest-checkout-form"
-                  disabled={submitting || (paymentMethod === 'UPI' && !isUpiAvailable)}
+                  disabled={submitting || !isAnyPaymentAvailable || (paymentMethod === 'UPI' && !isUpiAvailable)}
                   className="btn-primary w-full tabular-nums"
                 >
                   {submitting
                     ? 'Processing...'
+                    : !isAnyPaymentAvailable
+                    ? 'Ordering not open yet'
                     : paymentMethod === 'RAZORPAY'
                     ? `Pay with Razorpay · ${formatINR(totalAmount)}`
                     : paymentMethod === 'COD'
