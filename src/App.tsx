@@ -2061,6 +2061,7 @@ export default function App() {
             products={products}
             faqs={faqs}
             settings={settings}
+            razorpayConfigured={razorpayConfigured}
             isOpen={showConcierge}
             onClose={() => setShowConcierge(false)}
             onAddToCart={handleAddToCart}

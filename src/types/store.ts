@@ -197,6 +197,8 @@ export interface OrderDTO {
   paymentStatus: 'pending' | 'paid' | 'failed' | 'refunded';
   orderStatus: 'Pending' | 'Confirmed' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
   upiReference: string;
+  courierName: string;
+  trackingNumber: string;
   createdAt: string;
   items: OrderItemDTO[];
 }

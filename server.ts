@@ -43,6 +43,8 @@ import {
   translateProductCopy,
 } from './src/lib/gemini.ts';
 import { resolveSiteContent, sanitizeSiteContent, type SiteContent } from './src/lib/siteContent.ts';
+import { cleanShippingField, phoneMatchesOrder, toPublicTrackedOrder, trackingPhoneKey } from './src/lib/orderTracking.ts';
+import { isValidUpiId } from './src/lib/upi.ts';
 import {
   last10Digits,
   MAX_STOCK_UNITS,
@@ -1713,41 +1715,25 @@ async function startServer() {
     }
   });
 
-  // Lookup Order Status by Order Code & Phone (Rate-limited & PII-minimized)
-  app.get('/api/orders/track', rateLimit('orders-track', 20), async (req, res) => {
+  // Lookup Order Status by Order Code & Phone (Rate-limited & PII-minimized). The phone number
+  // comes in the POST body, never the URL, so it stays out of hosting access logs.
+  app.post('/api/orders/track', rateLimit('orders-track', 20), async (req, res) => {
     try {
-      const code = String(req.query.code ?? '').trim().toUpperCase();
-      const phone = String(req.query.phone ?? '').replace(/\D/g, '');
-      if (!code || phone.length < 10) {
+      const code = String(req.body?.code ?? '').trim().toUpperCase();
+      const phone = String(req.body?.phone ?? '');
+      if (!code || trackingPhoneKey(phone) === '') {
         res.status(400).json({ error: 'Provide both Order ID and your 10-digit mobile number.' });
         return;
       }
 
       const [ord] = await db.select().from(orders).where(eq(orders.orderCode, code));
-      const storedDigits = ord?.customerPhone.replace(/\D/g, '') ?? '';
-      const phoneMatches =
-        Boolean(ord) &&
-        storedDigits.length >= 10 &&
-        storedDigits.slice(-10) === phone.slice(-10);
-
-      if (!ord || !phoneMatches) {
+      if (!ord || !phoneMatchesOrder(ord.customerPhone, phone)) {
         res.status(404).json({ error: 'No matching order found for those details.' });
         return;
       }
 
       const items = await db.select().from(orderItems).where(eq(orderItems.orderId, ord.id));
-      const maskedPhone =
-        storedDigits.length >= 4 ? `••••••${storedDigits.slice(-4)}` : '••••';
-
-      res.json({
-        order: {
-          ...ord,
-          customerPhone: maskedPhone,
-          deliveryAddress: `${ord.city}, ${ord.state} - ${ord.pincode}`,
-          createdAt: ord.createdAt.toISOString(),
-          items,
-        },
-      });
+      res.json({ order: toPublicTrackedOrder(ord, items) });
     } catch (error) {
       console.error('Order track error:', error);
       res.status(500).json({ error: 'Unable to check order status right now.' });
@@ -1862,6 +1848,14 @@ async function startServer() {
   const LOGIN_WINDOW_MS = 15 * 60 * 1000;
   const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
   const loginAttempts = new Map<string, { count: number; firstAttemptAt: number; lockedUntil: number }>();
+  // Forget attempt records once their window and any lockout have passed, so memory cannot grow without limit.
+  const loginSweepTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [ip, entry] of loginAttempts.entries()) {
+      if (entry.lockedUntil <= now && now - entry.firstAttemptAt > LOGIN_WINDOW_MS) loginAttempts.delete(ip);
+    }
+  }, 10 * 60_000);
+  loginSweepTimer.unref();
 
   app.get('/api/admin/session', (req, res) => {
     const configured = isAdminAuthConfigured();
@@ -1966,10 +1960,17 @@ async function startServer() {
       ]);
       const settingsRow = settingsRows[0];
 
+      // Group the items by order once, instead of scanning every item for every order.
+      const itemsByOrder = new Map<number, typeof allOrderItems>();
+      for (const item of allOrderItems) {
+        const bucket = itemsByOrder.get(item.orderId);
+        if (bucket) bucket.push(item);
+        else itemsByOrder.set(item.orderId, [item]);
+      }
       const hydratedOrders = allOrders.map((o) => ({
         ...o,
         createdAt: o.createdAt.toISOString(),
-        items: allOrderItems.filter((oi) => oi.orderId === o.id),
+        items: itemsByOrder.get(o.id) ?? [],
       }));
 
       res.json({
@@ -2540,6 +2541,38 @@ async function startServer() {
     }
   });
 
+  // Courier and tracking number, shown to the customer on the order tracker. Saved on their own, so
+  // they never touch stock or payment. A field that is not sent is left as it is.
+  app.patch('/api/admin/orders/:id/shipping', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid order.' });
+        return;
+      }
+      const updates: Record<string, unknown> = { updatedAt: new Date() };
+      if (req.body?.courierName !== undefined) {
+        updates.courierName = cleanShippingField(req.body.courierName, 60);
+      }
+      if (req.body?.trackingNumber !== undefined) {
+        updates.trackingNumber = cleanShippingField(req.body.trackingNumber, 60);
+      }
+      const [updated] = await db
+        .update(orders)
+        .set(updates)
+        .where(eq(orders.id, id))
+        .returning({ id: orders.id });
+      if (!updated) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      res.json({ updated: true });
+    } catch (error) {
+      console.error('Update shipping error:', error);
+      res.status(500).json({ error: 'Unable to save shipping details.' });
+    }
+  });
+
   // Inventory Quick Stock Update
   app.patch('/api/admin/inventory/:variantId', requireAuth, requireAdmin, async (req, res) => {
     try {
@@ -2801,6 +2834,14 @@ async function startServer() {
           if (content[field]?.startsWith('/api/site-media/')) content[field] = previous[field];
         }
         siteContent = content as Record<string, unknown>;
+      }
+
+      // A new UPI ID that is not in name@bank form would send customers' payments to the wrong place, so refuse it.
+      // An unchanged ID is not re-checked, so saving other settings still works.
+      const upiIdInput = String(body.upiId ?? '').trim();
+      if (body.upiId !== undefined && upiIdInput !== existing.upiId.trim() && upiIdInput && !isValidUpiId(upiIdInput)) {
+        res.status(400).json({ error: 'Not saved. The UPI ID should look like name@bank, for example shop@okicici.' });
+        return;
       }
 
       const cleanText = (val: unknown, fallback: string, maxLen: number) =>

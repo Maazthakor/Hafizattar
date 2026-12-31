@@ -252,6 +252,20 @@ export function ShopkeeperDashboard({
     }
   };
 
+  const handleShipping = async (orderId: number, courierName: string, trackingNumber: string) => {
+    try {
+      const res = await authFetch(`/api/admin/orders/${orderId}/shipping`, {
+        method: 'PATCH',
+        body: JSON.stringify({ courierName, trackingNumber }),
+      });
+      if (!res.ok) throw new Error('Save failed');
+      await loadDashboard();
+      showToast('Shipping details saved.');
+    } catch {
+      showToast('Could not save shipping details.');
+    }
+  };
+
   const getWhatsAppCustomerHref = (ord: OrderDTO) => {
     const cleanPhone = ord.customerPhone.replace(/\D/g, '');
     const fullPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
@@ -265,7 +279,7 @@ export function ShopkeeperDashboard({
       Cancelled: 'has been *Cancelled*. Please reply if you need assistance.',
     };
     const msg = encodeURIComponent(
-      `Assalamu Alaikum ${ord.customerName},\nUpdate from *${settings?.shopName ?? 'Al-Hafiz Perfume'}*: your order *${ord.orderCode}* (${formatINR(ord.totalAmount)}) ${statusLine[ord.orderStatus]}\n\nTrack your order anytime:\n${trackUrl}`,
+      `Assalamu Alaikum ${ord.customerName},\nUpdate from *${settings?.shopName ?? 'Al-Hafiz Perfume'}*: your order *${ord.orderCode}* (${formatINR(ord.totalAmount)}) ${statusLine[ord.orderStatus]}${ord.trackingNumber ? `\nCourier: ${ord.courierName || 'Courier'}\nTracking number: ${ord.trackingNumber}` : ''}\n\nTrack your order anytime:\n${trackUrl}`,
     );
     return `https://wa.me/${fullPhone}?text=${msg}`;
   };
@@ -957,6 +971,46 @@ export function ShopkeeperDashboard({
                       </div>
                     ))}
                   </div>
+
+                  <form
+                    className="flex flex-wrap items-end gap-2 text-xs"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const data = new FormData(e.currentTarget);
+                      void handleShipping(
+                        ord.id,
+                        String(data.get('courierName') ?? ''),
+                        String(data.get('trackingNumber') ?? ''),
+                      );
+                    }}
+                  >
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[#141715]/60">Courier</span>
+                      <input
+                        name="courierName"
+                        defaultValue={ord.courierName}
+                        maxLength={60}
+                        placeholder="Courier name"
+                        className="px-2.5 py-1.5 w-44 rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[#141715]/60">Tracking number</span>
+                      <input
+                        name="trackingNumber"
+                        defaultValue={ord.trackingNumber}
+                        maxLength={60}
+                        placeholder="Shown to the customer"
+                        className="px-2.5 py-1.5 w-56 rounded-lg border border-[#141715]/15 bg-[#F9F6F0]"
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 font-semibold bg-[#0B3B2B] text-white rounded-lg cursor-pointer"
+                    >
+                      Save shipping
+                    </button>
+                  </form>
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#141715]/8">
                     <div className="flex flex-wrap items-center gap-2">

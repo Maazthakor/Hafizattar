@@ -22,6 +22,8 @@ export interface ConciergeContext {
   faqs: ConciergeFaqDTO[];
   settings: ShopSettingsDTO;
   lang: ConciergeLang;
+  /** True only when the server has both Razorpay keys. Unknown counts as not configured. */
+  razorpayConfigured?: boolean;
 }
 
 export function normalizeText(raw: string): string {
@@ -164,7 +166,7 @@ export function getQuickReplies(lang: ConciergeLang): QuickReplyChip[] {
 }
 
 export function respondOfflineConcierge(rawMessage: string, ctx: ConciergeContext): ConciergeResponse {
-  const { products, faqs, settings, lang } = ctx;
+  const { products, faqs, settings, lang, razorpayConfigured = false } = ctx;
   const shopName = settings.shopName || 'Al-Hafiz Perfume';
   const norm = normalizeText(rawMessage);
   const budget = parseBudgetINR(rawMessage);
@@ -277,8 +279,10 @@ export function respondOfflineConcierge(rawMessage: string, ctx: ConciergeContex
   // 6. Payment / COD
   if (hasAny(norm, DICT.payment)) {
     const methods: string[] = [];
-    if (settings.razorpayEnabled) methods.push('Razorpay (UPI, Cards, Netbanking)');
-    if (settings.upiId.trim()) methods.push('UPI Direct');
+    // Listed only when the checkout offers it: enabled in settings AND the server has the keys.
+    if (settings.razorpayEnabled && razorpayConfigured) methods.push('Razorpay (UPI, Cards, Netbanking)');
+    // UPI works with a UPI ID or a custom QR code, the same rule the checkout uses.
+    if (settings.upiId.trim() || settings.upiQrImageUrl?.trim()) methods.push('UPI Direct');
     if (settings.codEnabled) methods.push('Cash on Delivery (COD)');
     if (methods.length === 0) {
       return {

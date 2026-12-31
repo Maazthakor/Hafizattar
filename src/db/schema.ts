@@ -98,6 +98,8 @@ export const orders = pgTable('orders', {
   paymentStatus: text('payment_status').notNull().default('pending'), // pending | paid | failed | refunded
   orderStatus: text('order_status').notNull().default('Pending'), // Pending | Confirmed | Processing | Shipped | Delivered | Cancelled
   upiReference: text('upi_reference').notNull().default(''),
+  courierName: text('courier_name').notNull().default(''),
+  trackingNumber: text('tracking_number').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });

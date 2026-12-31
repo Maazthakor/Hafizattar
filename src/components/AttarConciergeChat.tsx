@@ -29,6 +29,7 @@ interface AttarConciergeChatProps {
   products: ProductDTO[];
   faqs: ConciergeFaqDTO[];
   settings: ShopSettingsDTO;
+  razorpayConfigured: boolean;
   isOpen: boolean;
   onClose: () => void;
   onAddToCart: (
@@ -72,6 +73,7 @@ export function AttarConciergeChat({
   products,
   faqs,
   settings,
+  razorpayConfigured,
   isOpen,
   onClose,
   onAddToCart,
@@ -218,6 +220,7 @@ export function AttarConciergeChat({
       faqs,
       settings,
       lang,
+      razorpayConfigured,
     });
 
     const assistantMsg: ChatMessage = {
@@ -275,9 +278,12 @@ export function AttarConciergeChat({
     setTrackError('');
     setTrackResult(null);
     try {
-      const res = await fetch(
-        `/api/orders/track?code=${encodeURIComponent(code)}&phone=${encodeURIComponent(phone)}`,
-      );
+      // The phone number goes in the request body, not the URL, so it stays out of access logs.
+      const res = await fetch('/api/orders/track', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, phone }),
+      });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'No matching order found.');

@@ -24,9 +24,12 @@ export function OrderTrackerModal({ onClose }: OrderTrackerModalProps) {
     setError('');
     setOrder(null);
     try {
-      const res = await fetch(
-        `/api/orders/track?code=${encodeURIComponent(orderCode.trim())}&phone=${encodeURIComponent(phone.trim())}`,
-      );
+      // The phone number goes in the request body, not the URL, so it stays out of access logs.
+      const res = await fetch('/api/orders/track', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: orderCode.trim(), phone: phone.trim() }),
+      });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Order not found.');
@@ -141,11 +144,17 @@ export function OrderTrackerModal({ onClose }: OrderTrackerModalProps) {
                   {order.customerPhone}
                 </div>
                 <div>
-                  {order.deliveryAddress}, {order.city}, {order.state} {order.pincode}
+                  {order.deliveryAddress}
                 </div>
                 <div>
                   Payment: {order.paymentMethod} ({order.paymentStatus})
                 </div>
+                {order.trackingNumber && (
+                  <div>
+                    Courier: {order.courierName || 'Not stated'} · Tracking number:{' '}
+                    <span className="font-mono">{order.trackingNumber}</span>
+                  </div>
+                )}
               </div>
 
               <div className="border-t border-[#141715]/10 pt-3 space-y-1.5 text-xs tabular-nums">
