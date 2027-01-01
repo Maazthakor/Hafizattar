@@ -199,6 +199,8 @@ export interface OrderDTO {
   upiReference: string;
   courierName: string;
   trackingNumber: string;
+  /** Private to the shop. Shown only in the dashboard. */
+  internalNote: string;
   createdAt: string;
   items: OrderItemDTO[];
 }

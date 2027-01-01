@@ -259,14 +259,14 @@ export function respondOfflineConcierge(rawMessage: string, ctx: ConciergeContex
     };
   }
 
-  // 5. Offers / Discounts (no coupon system)
+  // 5. Offers / Discounts. Codes are checked in the bag at checkout; the saving is shown before payment.
   if (hasAny(norm, DICT.coupon)) {
     return {
       text: pickText(
         lang,
-        'We do not use coupon codes right now. Please message us on WhatsApp if you are looking for gift sets or bulk orders.',
-        'अभी हम कूपन कोड का उपयोग नहीं करते हैं। गिफ्ट सेट या थोक ऑर्डर के लिए कृपया हमें व्हाट्सएप पर मैसेज करें।',
-        'હાલમાં અમે કૂપન કોડનો ઉપયોગ કરતા નથી. ગિફ્ટ સેટ અથવા જથ્થાબંધ ઓર્ડર માટે કૃપા કરીને વોટ્સએપ પર મેસેજ કરો.',
+        'If you have a discount code, enter it in your bag at checkout and tap Apply. The saving is shown before you pay. For gift sets or bulk orders, message us on WhatsApp.',
+        'अगर आपके पास डिस्काउंट कोड है, तो चेकआउट पर अपने बैग में उसे डालें और Apply दबाएँ। पेमेंट से पहले बचत दिखाई जाएगी। गिफ्ट सेट या थोक ऑर्डर के लिए हमें व्हाट्सएप पर मैसेज करें।',
+        'જો તમારી પાસે ડિસ્કાઉન્ટ કોડ હોય, તો ચેકઆઉટ વખતે તમારી બેગમાં તે નાખો અને Apply દબાવો. ચુકવણી પહેલાં બચત બતાવવામાં આવશે. ગિફ્ટ સેટ અથવા જથ્થાબંધ ઓર્ડર માટે અમને વોટ્સએપ પર મેસેજ કરો.',
       ),
       productIds: [],
       quickReplies: QUICK_REPLIES[lang],

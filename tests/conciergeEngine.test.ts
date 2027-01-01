@@ -164,7 +164,8 @@ test('offline concierge handles FAQ, offer replies, delivery, tracking in EN/HI/
     lang: 'en',
   });
   assert.equal(offerRes.intent, 'offer');
-  assert.match(offerRes.text, /do not use coupon codes/i);
+  assert.match(offerRes.text, /discount code/i);
+  assert.match(offerRes.text, /before you pay/i);
 
   const trackRes = respondOfflineConcierge('મારો ઓર્ડર ટ્રેક કરો', {
     products: sampleProducts,

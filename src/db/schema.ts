@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { boolean, integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { boolean, integer, jsonb, pgTable, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
 export const adminUsers = pgTable('admin_users', {
   id: serial('id').primaryKey(),
@@ -100,6 +100,8 @@ export const orders = pgTable('orders', {
   upiReference: text('upi_reference').notNull().default(''),
   courierName: text('courier_name').notNull().default(''),
   trackingNumber: text('tracking_number').notNull().default(''),
+  /** Private to the shop: written by the owner in the dashboard, never shown to customers. */
+  internalNote: text('internal_note').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -144,6 +146,8 @@ export const coupons = pgTable('coupons', {
   usedCount: integer('used_count').notNull().default(0),
   expiresAt: timestamp('expires_at'),
   onePerPhone: boolean('one_per_phone').notNull().default(false),
+  /** Only for a customer's first order. Added in migration 0008. */
+  firstOrderOnly: boolean('first_order_only').notNull().default(false),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -269,6 +273,48 @@ export const newsletterSubscribers = pgTable('newsletter_subscribers', {
   id: serial('id').primaryKey(),
   email: text('email').notNull().unique(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// Record of staff changes in the shopkeeper area. Written by the server only.
+export const adminActivity = pgTable('admin_activity', {
+  id: serial('id').primaryKey(),
+  actor: text('actor').notNull().default(''), // the admin username that made the change
+  action: text('action').notNull(), // for example order.status or coupon.create
+  summary: text('summary').notNull().default(''), // plain text, never a secret
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// Customers who asked to hear when a sold-out size is back. One row per size and phone number.
+export const stockAlerts = pgTable(
+  'stock_alerts',
+  {
+    id: serial('id').primaryKey(),
+    productId: integer('product_id')
+      .references(() => products.id, { onDelete: 'cascade' })
+      .notNull(),
+    variantId: integer('variant_id')
+      .references(() => productVariants.id, { onDelete: 'cascade' })
+      .notNull(),
+    customerName: text('customer_name').notNull().default(''),
+    customerPhone: text('customer_phone').notNull(),
+    status: text('status').notNull().default('waiting'), // waiting | notified | dismissed
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    notifiedAt: timestamp('notified_at'),
+  },
+  (table) => [uniqueIndex('stock_alerts_variant_phone_idx').on(table.variantId, table.customerPhone)],
+);
+
+// Wholesale, gifting and general enquiries sent from the website.
+export const enquiries = pgTable('enquiries', {
+  id: serial('id').primaryKey(),
+  kind: text('kind').notNull().default('wholesale'), // wholesale | gifting | general
+  name: text('name').notNull(),
+  phone: text('phone').notNull(),
+  city: text('city').notNull().default(''),
+  message: text('message').notNull().default(''),
+  status: text('status').notNull().default('new'), // new | contacted | closed
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
 // Drizzle Relations

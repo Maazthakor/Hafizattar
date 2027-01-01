@@ -10,11 +10,14 @@ import { and, asc, desc, eq, gte, inArray, ne, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   abandonedCarts,
+  adminActivity,
   adminUsers,
   categories,
   communityPosts,
   conciergeFaqs,
+  coupons,
   customers,
+  enquiries,
   inventoryLogs,
   newsletterSubscribers,
   orderItems,
@@ -25,6 +28,7 @@ import {
   products,
   reviews,
   shopSettings,
+  stockAlerts,
 } from './src/db/schema.ts';
 import { ensureSeeded } from './src/db/seed.ts';
 import { syncProductVariants } from './src/db/productVariants.ts';
@@ -45,6 +49,15 @@ import {
 import { resolveSiteContent, sanitizeSiteContent, type SiteContent } from './src/lib/siteContent.ts';
 import { cleanShippingField, phoneMatchesOrder, toPublicTrackedOrder, trackingPhoneKey } from './src/lib/orderTracking.ts';
 import { isValidUpiId } from './src/lib/upi.ts';
+import { normalizeInternalNote } from './src/lib/orderNotes.ts';
+import {
+  couponRulesFromRow,
+  describeCoupon,
+  evaluateCoupon,
+  istDateText,
+  normalizeCouponCode,
+  parseCouponInput,
+} from './src/lib/coupons.ts';
 import {
   last10Digits,
   MAX_STOCK_UNITS,
@@ -240,6 +253,101 @@ const requireAdmin = (req: AuthRequest, res: Response, next: express.NextFunctio
   };
   next();
 };
+
+/** A coupons row as the admin screen sees it. The expiry is a plain India date (YYYY-MM-DD). */
+function couponRowToJson(row: typeof coupons.$inferSelect, usage?: { uses: number; discountGiven: number }) {
+  return {
+    id: row.id,
+    code: row.code,
+    description: row.description,
+    discountType: row.discountType,
+    discountValue: row.discountValue,
+    minOrderAmount: row.minOrderAmount,
+    maxDiscount: row.maxDiscount,
+    usageLimit: row.usageLimit,
+    expiresOn: row.expiresAt ? istDateText(row.expiresAt) : '',
+    onePerPhone: row.onePerPhone,
+    firstOrderOnly: row.firstOrderOnly,
+    isActive: row.isActive,
+    summary: describeCoupon(couponRulesFromRow(row)),
+    uses: usage?.uses ?? 0,
+    discountGiven: usage?.discountGiven ?? 0,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+/** True when the database refused a row because the value already exists (Postgres error 23505). */
+function isUniqueViolation(error: unknown): boolean {
+  const direct = (error as { code?: unknown } | null)?.code;
+  const nested = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return direct === '23505' || nested === '23505';
+}
+
+/** Records one staff change in the admin activity log. A failure is logged and never fails the change itself. */
+async function recordAdminActivity(req: Request, action: string, summary: string): Promise<void> {
+  const actor = (req as AuthRequest).adminSession?.username ?? '';
+  try {
+    await db.insert(adminActivity).values({
+      actor: actor.slice(0, 80),
+      action: action.slice(0, 60),
+      summary: summary.slice(0, 300),
+    });
+  } catch (error) {
+    console.error('Activity log write failed:', error);
+  }
+}
+
+/** Admin writes described in plain words. Only the kind of change and the record number are kept, never the submitted values. */
+const ADMIN_CHANGE_RULES: Array<{
+  method: string;
+  pattern: RegExp;
+  action: string;
+  summary: (id: string) => string;
+}> = [
+  { method: 'PATCH', pattern: /^\/api\/admin\/orders\/(\d+)\/status$/, action: 'order.status', summary: (id) => `Order #${id} status changed` },
+  { method: 'PATCH', pattern: /^\/api\/admin\/orders\/(\d+)\/shipping$/, action: 'order.shipping', summary: (id) => `Order #${id} courier details saved` },
+  { method: 'PATCH', pattern: /^\/api\/admin\/orders\/(\d+)\/internal-note$/, action: 'order.note', summary: (id) => `Private note on order #${id} saved` },
+  { method: 'PATCH', pattern: /^\/api\/admin\/inventory\/(\d+)$/, action: 'stock.adjust', summary: (id) => `Stock changed for size #${id}` },
+  { method: 'POST', pattern: /^\/api\/admin\/products$/, action: 'product.create', summary: () => 'Product added' },
+  { method: 'PUT', pattern: /^\/api\/admin\/products\/(\d+)$/, action: 'product.update', summary: (id) => `Product #${id} edited` },
+  { method: 'POST', pattern: /^\/api\/admin\/products\/(\d+)\/duplicate$/, action: 'product.duplicate', summary: (id) => `Product #${id} duplicated` },
+  { method: 'DELETE', pattern: /^\/api\/admin\/products\/(\d+)$/, action: 'product.delete', summary: (id) => `Product #${id} deleted` },
+  { method: 'POST', pattern: /^\/api\/admin\/products\/bulk-import$/, action: 'product.import', summary: () => 'Products imported from a file' },
+  { method: 'POST', pattern: /^\/api\/admin\/categories$/, action: 'category.create', summary: () => 'Category added' },
+  { method: 'PUT', pattern: /^\/api\/admin\/categories\/(\d+)$/, action: 'category.update', summary: (id) => `Category #${id} edited` },
+  { method: 'DELETE', pattern: /^\/api\/admin\/categories\/(\d+)$/, action: 'category.delete', summary: (id) => `Category #${id} deleted` },
+  { method: 'POST', pattern: /^\/api\/admin\/community$/, action: 'community.create', summary: () => 'Community post added' },
+  { method: 'PATCH', pattern: /^\/api\/admin\/community\/(\d+)$/, action: 'community.update', summary: (id) => `Community post #${id} edited` },
+  { method: 'DELETE', pattern: /^\/api\/admin\/community\/(\d+)$/, action: 'community.delete', summary: (id) => `Community post #${id} deleted` },
+  { method: 'PATCH', pattern: /^\/api\/admin\/reviews\/(\d+)$/, action: 'review.moderate', summary: (id) => `Review #${id} moderated` },
+  { method: 'POST', pattern: /^\/api\/admin\/faqs$/, action: 'faq.create', summary: () => 'Help Chat FAQ added' },
+  { method: 'PUT', pattern: /^\/api\/admin\/faqs\/(\d+)$/, action: 'faq.update', summary: (id) => `Help Chat FAQ #${id} edited` },
+  { method: 'DELETE', pattern: /^\/api\/admin\/faqs\/(\d+)$/, action: 'faq.delete', summary: (id) => `Help Chat FAQ #${id} deleted` },
+  { method: 'PUT', pattern: /^\/api\/admin\/settings$/, action: 'settings.save', summary: () => 'Shop settings saved' },
+  { method: 'PATCH', pattern: /^\/api\/admin\/abandoned-carts\/(\d+)$/, action: 'cart.update', summary: (id) => `Abandoned cart #${id} updated` },
+];
+
+/** Admin routes that write their own, more specific activity entries, or are not staff changes. */
+const ADMIN_LOG_SKIP_PREFIXES = [
+  '/api/admin/coupons',
+  '/api/admin/stock-alerts',
+  '/api/admin/enquiries',
+  '/api/admin/login',
+  '/api/admin/logout',
+];
+
+/** Describes a successful admin write from its method and URL. Returns null for routes that log themselves. */
+function describeAdminChange(method: string, rawUrl: string): { action: string; summary: string } | null {
+  const [pathOnly = ''] = rawUrl.split('?');
+  const path = pathOnly.replace(/\/+$/, '') || '/';
+  if (ADMIN_LOG_SKIP_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) return null;
+  for (const rule of ADMIN_CHANGE_RULES) {
+    if (rule.method !== method) continue;
+    const match = rule.pattern.exec(path);
+    if (match) return { action: rule.action, summary: rule.summary(match[1] ?? '') };
+  }
+  return { action: 'admin.change', summary: `Changed ${path.replace('/api/admin/', '')}` };
+}
 
 class OrderValidationError extends Error {
   constructor(message: string) {
@@ -1049,10 +1157,39 @@ async function startServer() {
   app.use('/api/admin', (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.on('finish', () => {
-        if (res.statusCode >= 200 && res.statusCode < 300) invalidateStorefrontCache();
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          invalidateStorefrontCache();
+          const change = describeAdminChange(req.method, req.originalUrl);
+          if (change) void recordAdminActivity(req, change.action, change.summary);
+        }
       });
     }
     next();
+  });
+
+  // Health check for uptime monitors. It reports only whether the database answers, and never
+  // shows internal details or error text.
+  app.get('/api/health', async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let database: 'ok' | 'unavailable' = 'ok';
+    try {
+      await Promise.race([
+        db.execute(sql`select 1`),
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('Database check timed out.')), 3000);
+        }),
+      ]);
+    } catch {
+      database = 'unavailable';
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    res.status(database === 'ok' ? 200 : 503).json({
+      status: database === 'ok' ? 'ok' : 'degraded',
+      database,
+      checkedAt: new Date().toISOString(),
+    });
   });
 
   // Public Storefront Bootstrap (parallel DB queries + 30s cache for fast load)
@@ -1210,6 +1347,187 @@ async function startServer() {
     }
   });
 
+  // Back-in-stock: a shopper asks to be told when a sold-out size is back. The shop messages them by hand.
+  app.post('/api/stock-alerts', rateLimit('stock-alert', 10), async (req, res) => {
+    try {
+      const variantId = Number(req.body?.variantId);
+      const customerName = String(req.body?.customerName ?? '').trim().replace(/\s+/g, ' ').slice(0, 80);
+      const phoneDigits = String(req.body?.customerPhone ?? '').replace(/\D/g, '');
+      if (!Number.isInteger(variantId) || variantId <= 0) {
+        res.status(400).json({ error: 'Choose the size you would like to hear about.' });
+        return;
+      }
+      if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+        res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
+        return;
+      }
+      const [variant] = await db
+        .select({
+          productId: productVariants.productId,
+          stockQuantity: productVariants.stockQuantity,
+          isActive: products.isActive,
+        })
+        .from(productVariants)
+        .innerJoin(products, eq(products.id, productVariants.productId))
+        .where(eq(productVariants.id, variantId));
+      if (!variant || !variant.isActive) {
+        res.status(404).json({ error: 'That size is no longer available.' });
+        return;
+      }
+      if (variant.stockQuantity > 0) {
+        res.status(409).json({ error: 'That size is in stock now. You can add it to your bag.' });
+        return;
+      }
+      await db
+        .insert(stockAlerts)
+        .values({ productId: variant.productId, variantId, customerName, customerPhone: phoneDigits.slice(-10) })
+        .onConflictDoNothing();
+      res.status(201).json({
+        saved: true,
+        message: 'Thank you. We will message you on WhatsApp when this size is back in stock.',
+      });
+    } catch (error) {
+      console.error('Back-in-stock request error:', error);
+      res.status(500).json({ error: 'Unable to save your request right now. Please try again.' });
+    }
+  });
+
+  // Wholesale, gifting and general enquiries from the website. A hidden "website" field catches simple
+  // bots: when it is filled in, the enquiry is thrown away and the visitor still sees a thank-you.
+  const ENQUIRY_KINDS = ['wholesale', 'gifting', 'general'];
+  app.post('/api/enquiries', rateLimit('enquiry', 5), async (req, res) => {
+    try {
+      if (String(req.body?.website ?? '').trim()) {
+        res.status(201).json({ saved: true, message: 'Thank you. We will get back to you on WhatsApp.' });
+        return;
+      }
+      const kindRaw = String(req.body?.kind ?? '');
+      const kind = ENQUIRY_KINDS.includes(kindRaw) ? kindRaw : 'general';
+      const name = String(req.body?.name ?? '').trim().replace(/\s+/g, ' ').slice(0, 80);
+      const phoneDigits = String(req.body?.phone ?? '').replace(/\D/g, '');
+      const city = String(req.body?.city ?? '').trim().replace(/\s+/g, ' ').slice(0, 60);
+      const message = String(req.body?.message ?? '').trim().slice(0, 1000);
+      if (name.length < 2) {
+        res.status(400).json({ error: 'Please enter your name.' });
+        return;
+      }
+      if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+        res.status(400).json({ error: 'Please enter a valid 10-digit mobile number.' });
+        return;
+      }
+      if (message.length < 10) {
+        res.status(400).json({ error: 'Please tell us a little more about what you need (at least 10 characters).' });
+        return;
+      }
+      await db.insert(enquiries).values({ kind, name, phone: phoneDigits.slice(-10), city, message });
+      res.status(201).json({ saved: true, message: 'Thank you. We have your enquiry and will get back to you on WhatsApp.' });
+    } catch (error) {
+      console.error('Enquiry error:', error);
+      res.status(500).json({ error: 'Unable to send your enquiry right now. Please try again.' });
+    }
+  });
+
+  // Checks a discount code against the shopper's bag before checkout, so the page can show the saving.
+  // Prices come from the database, never from the browser. A code that does not work returns 200 with
+  // valid:false and the reason, so the page can show it. The order route checks the code again.
+  app.post('/api/coupons/validate', rateLimit('coupon-check', 30), async (req, res) => {
+    try {
+      const code = normalizeCouponCode(req.body?.code);
+      if (!code) {
+        res.status(400).json({ error: 'Enter a coupon code.' });
+        return;
+      }
+      const phoneDigits = String(req.body?.customerPhone ?? '').replace(/\D/g, '');
+      const phoneTail = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : '';
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (rawItems.length === 0 || rawItems.length > 50) {
+        res.status(400).json({ error: 'Your shopping bag is empty.' });
+        return;
+      }
+      const quantityByVariant = new Map<number, number>();
+      for (const reqItem of rawItems) {
+        const variantId = Number(reqItem?.variantId);
+        const quantity = Math.floor(Number(reqItem?.quantity));
+        if (!Number.isInteger(variantId) || variantId <= 0 || !Number.isInteger(quantity) || quantity <= 0 || quantity > 50) {
+          res.status(400).json({ error: 'Invalid item in your bag.' });
+          return;
+        }
+        quantityByVariant.set(variantId, (quantityByVariant.get(variantId) ?? 0) + quantity);
+      }
+
+      const variantRows = await db
+        .select({ id: productVariants.id, price: productVariants.price })
+        .from(productVariants)
+        .where(inArray(productVariants.id, [...quantityByVariant.keys()]));
+      const priceByVariant = new Map(variantRows.map((row) => [row.id, row.price]));
+      let subtotal = 0;
+      for (const [variantId, quantity] of quantityByVariant.entries()) {
+        const price = priceByVariant.get(variantId);
+        if (price === undefined) {
+          res.status(400).json({ error: 'One of the sizes in your bag is no longer available.' });
+          return;
+        }
+        subtotal += price * quantity;
+      }
+
+      const [couponRow] = await db.select().from(coupons).where(eq(coupons.code, code));
+      const [usage] = await db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(orders)
+        .where(and(eq(orders.couponCode, code), ne(orders.orderStatus, 'Cancelled')));
+      let usedByPhone = 0;
+      if (couponRow?.onePerPhone && phoneTail) {
+        const [phoneUsage] = await db
+          .select({ total: sql<number>`count(*)::int` })
+          .from(orders)
+          .where(
+            and(
+              eq(orders.couponCode, code),
+              ne(orders.orderStatus, 'Cancelled'),
+              sql`RIGHT(REGEXP_REPLACE(${orders.customerPhone}, '\\D', '', 'g'), 10) = ${phoneTail}`,
+            ),
+          );
+        usedByPhone = phoneUsage?.total ?? 0;
+      }
+      // A first-order-only code is checked against earlier orders from this phone number.
+      let previousOrders = 0;
+      if (couponRow?.firstOrderOnly && phoneTail) {
+        const [phoneOrders] = await db
+          .select({ total: sql<number>`count(*)::int` })
+          .from(orders)
+          .where(
+            and(
+              ne(orders.orderStatus, 'Cancelled'),
+              sql`RIGHT(REGEXP_REPLACE(${orders.customerPhone}, '\\D', '', 'g'), 10) = ${phoneTail}`,
+            ),
+          );
+        previousOrders = phoneOrders?.total ?? 0;
+      }
+      const decision = evaluateCoupon(couponRow ? couponRulesFromRow(couponRow) : null, {
+        subtotal,
+        now: new Date(),
+        redemptions: usage?.total ?? 0,
+        redemptionsFromPhone: usedByPhone,
+        previousOrders,
+        phoneKnown: phoneTail !== '',
+      });
+      if (!decision.ok || !couponRow) {
+        res.json({ valid: false, reason: decision.ok ? 'That coupon code is not valid.' : decision.reason });
+        return;
+      }
+      res.json({
+        valid: true,
+        code: couponRow.code,
+        description: describeCoupon(couponRulesFromRow(couponRow)),
+        subtotal,
+        discountAmount: decision.discountAmount,
+      });
+    } catch (error) {
+      console.error('Coupon check error:', error);
+      res.status(500).json({ error: 'Unable to check this coupon right now. Please try again.' });
+    }
+  });
+
   // Guest Checkout (Server-side pricing & atomic stock decrement)
   app.post('/api/orders', rateLimit('orders-create', 20), async (req, res) => {
     try {
@@ -1354,8 +1672,61 @@ async function startServer() {
           });
         }
 
-        const discountAmount = 0;
-        const appliedCouponCode = '';
+        // Discount code. The coupon row is locked until this transaction ends, so two orders cannot both
+        // take the last use. Uses are counted from live orders (cancelled orders do not count), so the
+        // count cannot drift. A refusal throws, which rolls back the stock taken above.
+        let discountAmount = 0;
+        let appliedCouponCode = '';
+        const couponInput = normalizeCouponCode(body.couponCode);
+        if (couponInput) {
+          const [couponRow] = await tx.select().from(coupons).where(eq(coupons.code, couponInput)).for('update');
+          const phoneTailForCoupon = customerPhone.replace(/\D/g, '').slice(-10);
+          const [usage] = await tx
+            .select({ total: sql<number>`count(*)::int` })
+            .from(orders)
+            .where(and(eq(orders.couponCode, couponInput), ne(orders.orderStatus, 'Cancelled')));
+          let usedByPhone = 0;
+          if (couponRow?.onePerPhone) {
+            const [phoneUsage] = await tx
+              .select({ total: sql<number>`count(*)::int` })
+              .from(orders)
+              .where(
+                and(
+                  eq(orders.couponCode, couponInput),
+                  ne(orders.orderStatus, 'Cancelled'),
+                  sql`RIGHT(REGEXP_REPLACE(${orders.customerPhone}, '\\D', '', 'g'), 10) = ${phoneTailForCoupon}`,
+                ),
+              );
+            usedByPhone = phoneUsage?.total ?? 0;
+          }
+          // Earlier orders from this phone number, for a first-order-only code. This order is not inserted yet.
+          let previousOrders = 0;
+          if (couponRow?.firstOrderOnly) {
+            const [phoneOrders] = await tx
+              .select({ total: sql<number>`count(*)::int` })
+              .from(orders)
+              .where(
+                and(
+                  ne(orders.orderStatus, 'Cancelled'),
+                  sql`RIGHT(REGEXP_REPLACE(${orders.customerPhone}, '\\D', '', 'g'), 10) = ${phoneTailForCoupon}`,
+                ),
+              );
+            previousOrders = phoneOrders?.total ?? 0;
+          }
+          const decision = evaluateCoupon(couponRow ? couponRulesFromRow(couponRow) : null, {
+            subtotal,
+            now: new Date(),
+            redemptions: usage?.total ?? 0,
+            redemptionsFromPhone: usedByPhone,
+            previousOrders,
+            phoneKnown: phoneTailForCoupon.length === 10,
+          });
+          if (!decision.ok) {
+            throw new OrderValidationError(decision.reason);
+          }
+          discountAmount = decision.discountAmount;
+          appliedCouponCode = couponInput;
+        }
 
         const totals = calculateOrderTotals({
           subtotal,
@@ -2573,6 +2944,36 @@ async function startServer() {
     }
   });
 
+  // The owner's private note. Only the dashboard reads it; the customer tracker never includes it.
+  app.patch('/api/admin/orders/:id/internal-note', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid order.' });
+        return;
+      }
+      // A missing field must not clear the note, so only text is accepted (an empty string clears it on purpose).
+      if (typeof req.body?.internalNote !== 'string') {
+        res.status(400).json({ error: 'Write the note as text.' });
+        return;
+      }
+      const note = normalizeInternalNote(req.body.internalNote);
+      const [updated] = await db
+        .update(orders)
+        .set({ internalNote: note, updatedAt: new Date() })
+        .where(eq(orders.id, id))
+        .returning({ id: orders.id });
+      if (!updated) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      res.json({ updated: true, internalNote: note });
+    } catch (error) {
+      console.error('Update internal note error:', error);
+      res.status(500).json({ error: 'Unable to save the note.' });
+    }
+  });
+
   // Inventory Quick Stock Update
   app.patch('/api/admin/inventory/:variantId', requireAuth, requireAdmin, async (req, res) => {
     try {
@@ -2808,6 +3209,246 @@ async function startServer() {
     } catch (error) {
       console.error('Delete FAQ error:', error);
       res.status(500).json({ error: 'Unable to delete FAQ.' });
+    }
+  });
+
+  // Back-in-stock requests (admin). "inStockNow" marks the ones to message: the size is back and the customer is waiting.
+  app.get('/api/admin/stock-alerts', requireAuth, requireAdmin, async (_req, res) => {
+    try {
+      const rows = await db
+        .select({
+          id: stockAlerts.id,
+          customerName: stockAlerts.customerName,
+          customerPhone: stockAlerts.customerPhone,
+          status: stockAlerts.status,
+          createdAt: stockAlerts.createdAt,
+          notifiedAt: stockAlerts.notifiedAt,
+          productName: products.name,
+          sizeLabel: productVariants.sizeLabel,
+          stockQuantity: productVariants.stockQuantity,
+        })
+        .from(stockAlerts)
+        .innerJoin(products, eq(products.id, stockAlerts.productId))
+        .innerJoin(productVariants, eq(productVariants.id, stockAlerts.variantId))
+        .where(ne(stockAlerts.status, 'dismissed'))
+        .orderBy(desc(stockAlerts.createdAt))
+        .limit(300);
+      res.json({
+        alerts: rows.map((row) => ({
+          id: row.id,
+          productName: row.productName,
+          sizeLabel: row.sizeLabel,
+          inStockNow: row.stockQuantity > 0,
+          customerName: row.customerName,
+          customerPhone: row.customerPhone,
+          status: row.status,
+          requestedAt: row.createdAt.toISOString(),
+          notifiedAt: row.notifiedAt ? row.notifiedAt.toISOString() : null,
+        })),
+      });
+    } catch (error) {
+      console.error('List stock alerts error:', error);
+      res.status(500).json({ error: 'Unable to load back-in-stock requests.' });
+    }
+  });
+
+  app.patch('/api/admin/stock-alerts/:id', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const status = String(req.body?.status ?? '');
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid request ID.' });
+        return;
+      }
+      if (status !== 'waiting' && status !== 'notified' && status !== 'dismissed') {
+        res.status(400).json({ error: 'Choose waiting, notified or dismissed.' });
+        return;
+      }
+      const [updated] = await db
+        .update(stockAlerts)
+        .set({ status, notifiedAt: status === 'notified' ? new Date() : null })
+        .where(eq(stockAlerts.id, id))
+        .returning({ id: stockAlerts.id });
+      if (!updated) {
+        res.status(404).json({ error: 'Request not found.' });
+        return;
+      }
+      await recordAdminActivity(req, 'stock-alert.update', `Back-in-stock request #${id} marked ${status}`);
+      res.json({ updated: true });
+    } catch (error) {
+      console.error('Update stock alert error:', error);
+      res.status(500).json({ error: 'Unable to update this request.' });
+    }
+  });
+
+  // Wholesale, gifting and general enquiries (admin).
+  app.get('/api/admin/enquiries', requireAuth, requireAdmin, async (_req, res) => {
+    try {
+      const rows = await db.select().from(enquiries).orderBy(desc(enquiries.createdAt)).limit(300);
+      res.json({
+        enquiries: rows.map((row) => ({
+          id: row.id,
+          kind: row.kind,
+          name: row.name,
+          phone: row.phone,
+          city: row.city,
+          message: row.message,
+          status: row.status,
+          createdAt: row.createdAt.toISOString(),
+        })),
+      });
+    } catch (error) {
+      console.error('List enquiries error:', error);
+      res.status(500).json({ error: 'Unable to load enquiries.' });
+    }
+  });
+
+  app.patch('/api/admin/enquiries/:id', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const status = String(req.body?.status ?? '');
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid enquiry ID.' });
+        return;
+      }
+      if (status !== 'new' && status !== 'contacted' && status !== 'closed') {
+        res.status(400).json({ error: 'Choose new, contacted or closed.' });
+        return;
+      }
+      const [updated] = await db
+        .update(enquiries)
+        .set({ status, updatedAt: new Date() })
+        .where(eq(enquiries.id, id))
+        .returning({ id: enquiries.id });
+      if (!updated) {
+        res.status(404).json({ error: 'Enquiry not found.' });
+        return;
+      }
+      await recordAdminActivity(req, 'enquiry.update', `Enquiry #${id} marked ${status}`);
+      res.json({ updated: true });
+    } catch (error) {
+      console.error('Update enquiry error:', error);
+      res.status(500).json({ error: 'Unable to update this enquiry.' });
+    }
+  });
+
+  // Discount codes (admin). Uses are counted from live orders, so cancelling an order frees its use.
+  app.get('/api/admin/coupons', requireAuth, requireAdmin, async (_req, res) => {
+    try {
+      const rows = await db.select().from(coupons).orderBy(desc(coupons.createdAt));
+      const usageRows = await db
+        .select({
+          code: orders.couponCode,
+          uses: sql<number>`count(*)::int`,
+          discountGiven: sql<number>`coalesce(sum(${orders.discountAmount}), 0)::int`,
+        })
+        .from(orders)
+        .where(and(ne(orders.couponCode, ''), ne(orders.orderStatus, 'Cancelled')))
+        .groupBy(orders.couponCode);
+      const usageByCode = new Map(
+        usageRows.map((usageRow) => [usageRow.code, { uses: usageRow.uses, discountGiven: usageRow.discountGiven }]),
+      );
+      res.json({ coupons: rows.map((row) => couponRowToJson(row, usageByCode.get(row.code))) });
+    } catch (error) {
+      console.error('List coupons error:', error);
+      res.status(500).json({ error: 'Unable to load coupons.' });
+    }
+  });
+
+  app.post('/api/admin/coupons', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const parsed = parseCouponInput(req.body);
+      if (!parsed.ok) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      const [created] = await db.insert(coupons).values(parsed.value).returning();
+      await recordAdminActivity(req, 'coupon.create', `${created.code}: ${describeCoupon(couponRulesFromRow(created))}`);
+      res.status(201).json({ coupon: couponRowToJson(created) });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        res.status(409).json({ error: 'A coupon with this code already exists.' });
+        return;
+      }
+      console.error('Create coupon error:', error);
+      res.status(500).json({ error: 'Unable to save this coupon.' });
+    }
+  });
+
+  app.put('/api/admin/coupons/:id', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid coupon ID.' });
+        return;
+      }
+      const parsed = parseCouponInput(req.body);
+      if (!parsed.ok) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+      const [updated] = await db.update(coupons).set(parsed.value).where(eq(coupons.id, id)).returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Coupon not found.' });
+        return;
+      }
+      await recordAdminActivity(
+        req,
+        'coupon.update',
+        `${updated.code}: ${describeCoupon(couponRulesFromRow(updated))}${updated.isActive ? '' : ' (switched off)'}`,
+      );
+      res.json({ coupon: couponRowToJson(updated) });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        res.status(409).json({ error: 'A coupon with this code already exists.' });
+        return;
+      }
+      console.error('Update coupon error:', error);
+      res.status(500).json({ error: 'Unable to save this coupon.' });
+    }
+  });
+
+  app.delete('/api/admin/coupons/:id', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid coupon ID.' });
+        return;
+      }
+      // Orders keep the code they used, so deleting a coupon never changes past orders.
+      const [removed] = await db.delete(coupons).where(eq(coupons.id, id)).returning({ code: coupons.code });
+      if (!removed) {
+        res.status(404).json({ error: 'Coupon not found.' });
+        return;
+      }
+      await recordAdminActivity(req, 'coupon.delete', removed.code);
+      res.json({ deleted: true });
+    } catch (error) {
+      console.error('Delete coupon error:', error);
+      res.status(500).json({ error: 'Unable to delete this coupon.' });
+    }
+  });
+
+  // Staff activity log, newest first. Read-only; the server writes every entry.
+  app.get('/api/admin/activity', requireAuth, requireAdmin, async (_req, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(adminActivity)
+        .orderBy(desc(adminActivity.createdAt), desc(adminActivity.id))
+        .limit(200);
+      res.json({
+        activity: rows.map((row) => ({
+          id: row.id,
+          actor: row.actor,
+          action: row.action,
+          summary: row.summary,
+          createdAt: row.createdAt.toISOString(),
+        })),
+      });
+    } catch (error) {
+      console.error('Activity log error:', error);
+      res.status(500).json({ error: 'Unable to load the activity log.' });
     }
   });
 

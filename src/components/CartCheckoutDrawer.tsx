@@ -158,10 +158,20 @@ export function CartCheckoutDrawer({
   const [pendingRazorpayOrder, setPendingRazorpayOrder] = useState<OrderDTO | null>(null);
   const [pendingPaymentToken, setPendingPaymentToken] = useState<string>('');
 
+  // Discount code. The server checks it against the bag; the saving shown here is the figure it will charge.
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discountAmount: number; description: string } | null>(
+    null,
+  );
+  const [couponMessage, setCouponMessage] = useState('');
+  const [couponBusy, setCouponBusy] = useState(false);
+  // Only the newest check may change the screen, so a slow answer for an old bag cannot overwrite a newer one.
+  const couponCheckSeq = useRef(0);
+
   useEffect(() => {
     setPendingRazorpayOrder(null);
     setPendingPaymentToken('');
-  }, [items, paymentMethod, giftWrapEnabled, engravingInitials, giftMessage, orderNotes]);
+  }, [items, paymentMethod, giftWrapEnabled, engravingInitials, giftMessage, orderNotes, appliedCoupon?.code]);
 
   const stopDictation = () => {
     const rec = recognitionRef.current;
@@ -264,25 +274,88 @@ export function CartCheckoutDrawer({
   };
 
   const rawSubtotal = items.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
+  const couponSaving = appliedCoupon?.discountAmount ?? 0;
   const {
     subtotal,
+    discountAmount,
     deliveryCharge,
     giftWrapCharge,
     totalAmount,
   } =
     items.length === 0
-      ? { subtotal: 0, deliveryCharge: 0, giftWrapCharge: 0, totalAmount: 0 }
+      ? { subtotal: 0, discountAmount: 0, deliveryCharge: 0, giftWrapCharge: 0, totalAmount: 0 }
       : calculateOrderTotals({
           subtotal: rawSubtotal,
-          discountAmount: 0,
+          discountAmount: couponSaving,
           freeDeliveryThreshold: settings.freeDeliveryThreshold,
           standardDeliveryCharge: settings.standardDeliveryCharge,
           giftWrapEnabled,
         });
   const freeShippingRemaining =
     settings.freeDeliveryThreshold > 0
-      ? Math.max(0, settings.freeDeliveryThreshold - subtotal)
+      ? Math.max(0, settings.freeDeliveryThreshold - (subtotal - discountAmount))
       : null;
+
+  const bagKey = items.map((item) => `${item.variantId}x${item.quantity}`).join(',');
+  const phoneDigits = customerPhone.replace(/\D/g, '');
+  const phoneKey = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : '';
+
+  const applyCouponCode = async (rawCode: string) => {
+    const code = rawCode.trim().toUpperCase();
+    if (!code) {
+      setCouponMessage('Enter a coupon code.');
+      return;
+    }
+    if (items.length === 0) return;
+    const checkId = ++couponCheckSeq.current;
+    const isLatest = () => checkId === couponCheckSeq.current;
+    setCouponBusy(true);
+    try {
+      const res = await fetch('/api/coupons/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code,
+          customerPhone: phoneDigits,
+          items: items.map((item) => ({ variantId: item.variantId, quantity: item.quantity })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!isLatest()) return;
+      if (!res.ok) {
+        setAppliedCoupon(null);
+        setCouponMessage(data.error || 'Unable to check this coupon right now.');
+        return;
+      }
+      if (data.valid) {
+        setAppliedCoupon({ code: data.code, discountAmount: data.discountAmount, description: data.description });
+        setCouponMessage(`${data.description}. You save ${formatINR(data.discountAmount)}.`);
+        setCouponInput('');
+      } else {
+        setAppliedCoupon(null);
+        setCouponMessage(data.reason || 'That coupon code is not valid.');
+      }
+    } catch {
+      if (isLatest()) setCouponMessage('Unable to check this coupon right now. Please try again.');
+    } finally {
+      if (isLatest()) setCouponBusy(false);
+    }
+  };
+
+  const removeCoupon = () => {
+    // A check still running must not bring the code back after it was removed.
+    couponCheckSeq.current += 1;
+    setCouponBusy(false);
+    setAppliedCoupon(null);
+    setCouponMessage('');
+  };
+
+  // A code that was applied is checked again when the bag or the phone number changes, so the saving stays right.
+  const appliedCode = appliedCoupon?.code ?? '';
+  useEffect(() => {
+    if (!appliedCode || items.length === 0) return;
+    void applyCouponCode(appliedCode);
+  }, [bagKey, phoneKey]);
 
   const hasCustomQr = Boolean(settings.upiQrImageUrl?.trim());
   const hasUpiId = Boolean(settings.upiId?.trim());
@@ -497,6 +570,7 @@ export function CartCheckoutDrawer({
             giftWrapEnabled,
             paymentMethod,
             upiReference,
+            couponCode: appliedCoupon?.code ?? '',
             items: items.map((i) => ({ variantId: i.variantId, quantity: i.quantity })),
           }),
         });
@@ -1434,11 +1508,62 @@ export function CartCheckoutDrawer({
         {/* Footer Totals & CTA */}
         {items.length > 0 && step !== 'confirmed' && (
           <div className="px-6 py-4 bg-[#FFFFFF] border-t border-[#141715]/10 space-y-3 shrink-0">
+            {/* Discount code. The server checks it against the bag, and the order route checks it again. */}
+            <div className="space-y-1.5">
+              {appliedCoupon ? (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-[#0B3B2B]/20 bg-[#0B3B2B]/5 px-3 py-2 text-xs text-[#0B3B2B]">
+                  <span className="min-w-0 truncate">
+                    <span className="font-semibold tracking-wide">{appliedCoupon.code}</span> applied
+                  </span>
+                  <button type="button" onClick={removeCoupon} className="shrink-0 font-medium underline underline-offset-2">
+                    Remove
+                  </button>
+                </div>
+              ) : (
+                <form
+                  className="flex gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void applyCouponCode(couponInput);
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={couponInput}
+                    onChange={(event) => setCouponInput(event.target.value.toUpperCase())}
+                    placeholder="Discount code"
+                    aria-label="Discount code"
+                    maxLength={32}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 rounded-md border border-[#141715]/15 px-3 py-2 text-xs tracking-wide focus:outline-none focus:border-[#0B3B2B]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={couponBusy || !couponInput.trim()}
+                    className="shrink-0 rounded-md border border-[#141715]/20 px-3 py-2 text-xs font-semibold text-[#141715] hover:bg-[#141715]/5 disabled:opacity-40"
+                  >
+                    {couponBusy ? 'Checking…' : 'Apply'}
+                  </button>
+                </form>
+              )}
+              {couponMessage && (
+                <p role="status" className={`text-xs ${appliedCoupon ? 'text-[#0B3B2B]' : 'text-[#991B1B]'}`}>
+                  {couponMessage}
+                </p>
+              )}
+            </div>
             <div className="space-y-1 text-xs tabular-nums">
               <div className="flex justify-between text-[#141715]/70">
                 <span>Subtotal</span>
                 <span>{formatINR(subtotal)}</span>
               </div>
+              {discountAmount > 0 && (
+                <div className="flex justify-between text-[#0B3B2B]">
+                  <span>Coupon{appliedCoupon ? ` (${appliedCoupon.code})` : ''}</span>
+                  <span className="font-medium tabular-nums">−{formatINR(discountAmount)}</span>
+                </div>
+              )}
               {giftWrapEnabled && (
                 <div className="flex justify-between text-[#0B3B2B]">
                   <span className="inline-flex items-center gap-1">

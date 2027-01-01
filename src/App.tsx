@@ -28,6 +28,8 @@ import { triggerParticleBurst } from './lib/particleBurst';
 import { playFlaconAddFeedback } from './lib/sensoryFeedback';
 import { formatINR, getResponsiveSrcSet } from './lib/imageUtils';
 import { PRODUCT_PLACEHOLDER } from './lib/placeholder';
+import { pickRecentlyViewed } from './lib/recentlyViewed';
+import { useRecentlyViewed } from './lib/useRecentlyViewed';
 import { fillShopName, resolveSiteContent, type NavLinkKey } from './lib/siteContent';
 import type {
   CartItem,
@@ -46,6 +48,7 @@ const CartCheckoutDrawer = lazy(() =>
 const CompareModal = lazy(() =>
   import('./components/CompareModal').then((m) => ({ default: m.CompareModal })),
 );
+import { EnquiryModal } from './components/EnquiryModal';
 const FragranceFinderModal = lazy(() =>
   import('./components/FragranceFinderModal').then((m) => ({ default: m.FragranceFinderModal })),
 );
@@ -188,6 +191,12 @@ export default function App() {
   // Modals & Drawers
   const [selectedProduct, setSelectedProduct] = useState<ProductDTO | null>(null);
   const [quickViewProduct, setQuickViewProduct] = useState<ProductDTO | null>(null);
+  const { recentIds, rememberProduct } = useRecentlyViewed();
+  const openedProductId = selectedProduct?.id ?? null;
+  useEffect(() => {
+    if (openedProductId !== null) rememberProduct(openedProductId);
+  }, [openedProductId, rememberProduct]);
+  const recentProducts = useMemo(() => pickRecentlyViewed(recentIds, products), [recentIds, products]);
   const [initialDetailSize, setInitialDetailSize] = useState<string | undefined>(undefined);
   const [shareTarget, setShareTarget] = useState<{
     product: ProductDTO;
@@ -195,6 +204,7 @@ export default function App() {
   } | null>(null);
   const [showBag, setShowBag] = useState(false);
   const [showFinder, setShowFinder] = useState(false);
+  const [showEnquiry, setShowEnquiry] = useState(false);
   const [showCompare, setShowCompare] = useState(false);
   const [showTracker, setShowTracker] = useState(false);
   const [activePolicy, setActivePolicy] = useState<PolicyKey | null>(null);
@@ -1147,6 +1157,45 @@ export default function App() {
         </section>
       )}
 
+      {recentProducts.length > 0 && (
+        <section
+          aria-labelledby="recently-viewed-title"
+          className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 pt-12"
+        >
+          <h2 id="recently-viewed-title" className="font-display text-2xl sm:text-3xl font-semibold text-[#141715]">
+            Recently viewed
+          </h2>
+          <ul className="mt-5 flex gap-3 overflow-x-auto pb-2 snap-x">
+            {recentProducts.map((recent) => {
+              const bestVariant = recent.variants.find((variant) => variant.stockQuantity > 0) ?? recent.variants[0];
+              const image = recent.images[0];
+              return (
+                <li key={recent.id} className="snap-start shrink-0 w-40 sm:w-44">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenDetail(recent)}
+                    className="w-full text-left bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-3 hover:border-[#0B3B2B]/40 transition-colors cursor-pointer"
+                  >
+                    <img
+                      src={image?.url || PRODUCT_PLACEHOLDER}
+                      alt={image?.altText || recent.name}
+                      loading="lazy"
+                      className="w-full aspect-square object-cover rounded-lg bg-[#F9F6F0]"
+                    />
+                    <span className="mt-2 block text-sm font-semibold text-[#141715] line-clamp-1">{recent.name}</span>
+                    {bestVariant && (
+                      <span className="block text-xs text-[#141715]/65 tabular-nums">
+                        {formatINR(bestVariant.price)}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       {/* Section 2: Attar Collection, Search & Fragrance Filters */}
       <section id="collection" className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-14 sm:py-16">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 pb-8 border-b border-[#141715]/10">
@@ -1719,6 +1768,13 @@ export default function App() {
                   <span>{settings.businessHours}</span>
                 </div>
               )}
+              <button
+                type="button"
+                onClick={() => setShowEnquiry(true)}
+                className="pt-1 text-left hover:text-white underline underline-offset-2"
+              >
+                Wholesale &amp; gifting enquiries
+              </button>
             </div>
             {(settings.instagramUrl || settings.facebookUrl || settings.youtubeUrl) && (
               <div className="flex flex-wrap items-center gap-3 pt-1 text-sm">
@@ -2115,6 +2171,7 @@ export default function App() {
           />
         )}
 
+        {showEnquiry && <EnquiryModal onClose={() => setShowEnquiry(false)} />}
         {showFinder && (
           <FragranceFinderModal
             products={products}

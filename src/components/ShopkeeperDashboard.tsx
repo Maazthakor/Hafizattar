@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
+  Bell,
   BarChart3,
   Bot,
   Camera,
   Copy,
   Download,
   FolderTree,
+  History,
   LogOut,
   MessageSquare,
   Package,
@@ -14,17 +16,29 @@ import {
   Pencil,
   Plus,
   Printer,
+  Search,
   Settings,
   ShoppingBag,
   Sparkles,
+  Ticket,
   Trash2,
   Upload,
+  Users,
   Warehouse,
 } from 'lucide-react';
 import { authFetch, getAdminSession, loginAdmin, logOut } from '../lib/session';
 import { formatINR } from '../lib/imageUtils';
 import { PRODUCT_PLACEHOLDER } from '../lib/placeholder';
 import { calculateInclusiveGst } from '../lib/storeLogic';
+import { attentionItems, type AttentionKey } from '../lib/attention';
+import { DUPLICATE_WINDOW_MINUTES, findPossibleDuplicateOrderIds } from '../lib/duplicateOrders';
+import {
+  countOrdersByStatus,
+  filterOrders,
+  isOrderStatusFilter,
+  ORDER_STATUSES,
+  type OrderStatusFilter,
+} from '../lib/orderSearch';
 import { parseCsv, toCsvCell } from '../lib/csv';
 import type {
   AbandonedCartDTO,
@@ -39,6 +53,20 @@ import type {
 } from '../types/store';
 import { QuickPhotoUploader } from './QuickPhotoUploader';
 import { WebsiteEditor } from './WebsiteEditor';
+import { ActivityPanel } from './admin/ActivityPanel';
+import { CouponsPanel } from './admin/CouponsPanel';
+import { CustomersPanel } from './admin/CustomersPanel';
+import { InsightsPanel } from './admin/InsightsPanel';
+import { RequestsPanel } from './admin/RequestsPanel';
+
+/** The admin place where each kind of "needs attention" item is dealt with. */
+const ATTENTION_TAB: Record<AttentionKey, AdminTab> = {
+  pendingOrders: 'orders',
+  possibleDuplicates: 'orders',
+  newEnquiries: 'requests',
+  readyBackInStock: 'requests',
+  lowStock: 'inventory',
+};
 
 interface ShopkeeperDashboardProps {
   onBackToStore: () => void;
@@ -56,6 +84,11 @@ type AdminTab =
   | 'faqs'
   | 'reports'
   | 'website'
+  | 'coupons'
+  | 'insights'
+  | 'customers'
+  | 'requests'
+  | 'activity'
   | 'settings';
 
 /** What the Settings tab saves. Everything customers read on the site is in the Website Editor. */
@@ -100,6 +133,8 @@ export function ShopkeeperDashboard({
   const [orders, setOrders] = useState<OrderDTO[]>([]);
   const [reviews, setReviews] = useState<ReviewDTO[]>([]);
   const [communityPosts, setCommunityPosts] = useState<CommunityPostDTO[]>([]);
+  // Open customer requests, counted for the overview. Null until they have loaded (or if they could not be checked).
+  const [requestCounts, setRequestCounts] = useState<{ newEnquiries: number; readyBackInStock: number } | null>(null);
   const [adminUsers, setAdminUsers] = useState<AdminUserDTO[]>([]);
   const [abandonedCarts, setAbandonedCarts] = useState<AbandonedCartDTO[]>([]);
   const [faqs, setFaqs] = useState<ConciergeFaqDTO[]>([]);
@@ -112,6 +147,8 @@ export function ShopkeeperDashboard({
 
   const [editingProduct, setEditingProduct] = useState<ProductDTO | null>(null);
   const [productSearch, setProductSearch] = useState('');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatusFilter>('all');
   const [invoiceOrder, setInvoiceOrder] = useState<OrderDTO | null>(null);
   const [invoiceGstRate, setInvoiceGstRate] = useState<5 | 18>(18);
   const [multilingualModal, setMultilingualModal] = useState<{
@@ -234,6 +271,41 @@ export function ShopkeeperDashboard({
     }
   }, [authReady, sessionUser]);
 
+  // The overview counts open customer requests. They are fetched when the overview is shown, so they stay fresh
+  // after the owner has worked through the Customer Requests tab.
+  useEffect(() => {
+    if (!authReady || !sessionUser || activeTab !== 'overview') return;
+    let cancelled = false;
+    const loadRequestCounts = async () => {
+      try {
+        const [enquiriesRes, alertsRes] = await Promise.all([
+          authFetch('/api/admin/enquiries'),
+          authFetch('/api/admin/stock-alerts'),
+        ]);
+        if (!enquiriesRes.ok || !alertsRes.ok) return;
+        const enquiriesData = await enquiriesRes.json();
+        const alertsData = await alertsRes.json();
+        const enquiries: Array<{ status: string }> = Array.isArray(enquiriesData.enquiries)
+          ? enquiriesData.enquiries
+          : [];
+        const alerts: Array<{ status: string; inStockNow: boolean }> = Array.isArray(alertsData.alerts)
+          ? alertsData.alerts
+          : [];
+        if (cancelled) return;
+        setRequestCounts({
+          newEnquiries: enquiries.filter((enquiry) => enquiry.status === 'new').length,
+          readyBackInStock: alerts.filter((alert) => alert.status === 'waiting' && alert.inStockNow).length,
+        });
+      } catch {
+        // The overview still works without these counts. It says so under the list.
+      }
+    };
+    void loadRequestCounts();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, sessionUser, activeTab]);
+
   const handleOrderStatus = async (
     orderId: number,
     orderStatus?: OrderDTO['orderStatus'],
@@ -263,6 +335,20 @@ export function ShopkeeperDashboard({
       showToast('Shipping details saved.');
     } catch {
       showToast('Could not save shipping details.');
+    }
+  };
+
+  const handleInternalNote = async (orderId: number, internalNote: string) => {
+    try {
+      const res = await authFetch(`/api/admin/orders/${orderId}/internal-note`, {
+        method: 'PATCH',
+        body: JSON.stringify({ internalNote }),
+      });
+      if (!res.ok) throw new Error('Save failed');
+      await loadDashboard();
+      showToast('Private note saved.');
+    } catch {
+      showToast('Could not save the note.');
     }
   };
 
@@ -481,10 +567,26 @@ export function ShopkeeperDashboard({
     { id: 'categories', label: 'Categories', icon: <FolderTree className="w-4 h-4" /> },
     { id: 'inventory', label: 'Inventory', icon: <Warehouse className="w-4 h-4" /> },
     { id: 'community', label: 'Community', icon: <MessageSquare className="w-4 h-4" /> },
+    { id: 'coupons', label: 'Discount Codes', icon: <Ticket className="w-4 h-4" /> },
+    { id: 'insights', label: 'Shop Insights', icon: <BarChart3 className="w-4 h-4" /> },
+    { id: 'customers', label: 'Customers', icon: <Users className="w-4 h-4" /> },
+    { id: 'requests', label: 'Customer Requests', icon: <Bell className="w-4 h-4" /> },
+    { id: 'activity', label: 'Activity Log', icon: <History className="w-4 h-4" /> },
     { id: 'faqs', label: 'Bot FAQs', icon: <Bot className="w-4 h-4" /> },
     { id: 'reports', label: 'Sales Reports', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
+
+  const visibleOrders = filterOrders(orders, orderSearch, orderStatusFilter);
+  const orderStatusCounts = countOrdersByStatus(orders);
+  const possibleDuplicateIds = findPossibleDuplicateOrderIds(orders);
+  const attention = attentionItems({
+    pendingOrders: pendingOrdersCount,
+    possibleDuplicates: possibleDuplicateIds.size,
+    newEnquiries: requestCounts?.newEnquiries,
+    readyBackInStock: requestCounts?.readyBackInStock,
+    lowStock: lowStockVariants.length,
+  });
 
   const filteredProducts = products.filter((p) =>
     p.name.toLowerCase().includes(productSearch.toLowerCase()),
@@ -663,6 +765,41 @@ export function ShopkeeperDashboard({
                 </div>
               </div>
             </div>
+
+            {/* Needs your attention: what to deal with today. Each button opens the place to do it. */}
+            <section
+              aria-labelledby="needs-attention-title"
+              className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-5"
+            >
+              <h2 id="needs-attention-title" className="font-display text-xl font-semibold text-[#141715]">
+                Needs your attention
+              </h2>
+              {attention.length > 0 ? (
+                <ul className="mt-3 flex flex-wrap gap-2">
+                  {attention.map((item) => (
+                    <li key={item.key}>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab(ATTENTION_TAB[item.key])}
+                        className="inline-flex items-center gap-2 rounded-lg border border-[#141715]/10 bg-[#F9F6F0] px-3 py-2 text-xs font-semibold text-[#141715] hover:border-[#0B3B2B] cursor-pointer"
+                      >
+                        <span>{item.text}</span>
+                        <span aria-hidden="true" className="text-[#0B3B2B]">
+                          →
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-sm text-[#141715]/65">Nothing needs attention right now.</p>
+              )}
+              {requestCounts === null && (
+                <p className="mt-3 text-xs text-[#141715]/55">
+                  Customer requests are still loading or could not be checked. Open Customer Requests to see them.
+                </p>
+              )}
+            </section>
 
             {/* Recent Orders */}
             <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl overflow-hidden">
@@ -911,8 +1048,62 @@ export function ShopkeeperDashboard({
               </div>
             )}
 
+            <div className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#141715]/45 pointer-events-none" />
+                  <input
+                    type="search"
+                    aria-label="Search orders"
+                    value={orderSearch}
+                    onChange={(e) => setOrderSearch(e.target.value)}
+                    placeholder="Search by order code, name, phone, city or tracking no."
+                    className="w-full pl-9 pr-3 py-2.5 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] focus:outline-none focus:ring-2 focus:ring-[#0B3B2B]/40"
+                  />
+                </div>
+                <select
+                  aria-label="Filter orders by status"
+                  value={orderStatusFilter}
+                  onChange={(e) =>
+                    setOrderStatusFilter(isOrderStatusFilter(e.target.value) ? e.target.value : 'all')
+                  }
+                  className="px-3 py-2.5 text-sm rounded-lg border border-[#141715]/15 bg-[#F9F6F0] cursor-pointer"
+                >
+                  <option value="all">All statuses ({orders.length})</option>
+                  {ORDER_STATUSES.map((status) => (
+                    <option key={status} value={status}>
+                      {status} ({orderStatusCounts[status]})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#141715]/65">
+                <span>
+                  Showing {visibleOrders.length} of {orders.length} orders
+                </span>
+                {(orderSearch.trim() !== '' || orderStatusFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrderSearch('');
+                      setOrderStatusFilter('all');
+                    }}
+                    className="font-semibold text-[#0B3B2B] hover:underline cursor-pointer"
+                  >
+                    Clear filters
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {orders.length > 0 && visibleOrders.length === 0 && (
+              <p className="text-sm text-[#141715]/65 text-center py-8">
+                No orders match these filters. Try a shorter search, or choose All statuses.
+              </p>
+            )}
+
             <div className="space-y-4">
-              {orders.map((ord) => (
+              {visibleOrders.map((ord) => (
                 <div
                   key={ord.id}
                   className="bg-[#FFFFFF] border border-[#141715]/10 rounded-xl p-5 space-y-4"
@@ -956,6 +1147,11 @@ export function ShopkeeperDashboard({
                       {ord.paymentStatus === 'paid' && ord.orderStatus === 'Cancelled' && (
                         <div className="inline-block mt-1 px-2 py-0.5 text-[10px] font-semibold rounded bg-[#FEE2E2] text-[#991B1B]">
                           Paid but cancelled: refund or reopen
+                        </div>
+                      )}
+                      {possibleDuplicateIds.has(ord.id) && (
+                        <div className="inline-block mt-1 ml-1 px-2 py-0.5 text-[10px] font-semibold rounded bg-[#FEF3C7] text-[#92400E]">
+                          Possible duplicate: same phone and amount within {DUPLICATE_WINDOW_MINUTES} minutes. Check before dispatch.
                         </div>
                       )}
                     </div>
@@ -1009,6 +1205,33 @@ export function ShopkeeperDashboard({
                       className="px-3 py-1.5 font-semibold bg-[#0B3B2B] text-white rounded-lg cursor-pointer"
                     >
                       Save shipping
+                    </button>
+                  </form>
+
+                  <form
+                    className="flex flex-wrap items-end gap-2 text-xs"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const data = new FormData(e.currentTarget);
+                      void handleInternalNote(ord.id, String(data.get('internalNote') ?? ''));
+                    }}
+                  >
+                    <label className="flex flex-1 min-w-[240px] flex-col gap-1">
+                      <span className="text-[#141715]/60">Private note (only you see this)</span>
+                      <textarea
+                        name="internalNote"
+                        defaultValue={ord.internalNote}
+                        maxLength={1000}
+                        rows={2}
+                        placeholder="For example: call before dispatch, gift wrap requested"
+                        className="px-2.5 py-1.5 rounded-lg border border-[#141715]/15 bg-[#FFF8E7]"
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 font-semibold bg-[#0B3B2B] text-white rounded-lg cursor-pointer"
+                    >
+                      Save note
                     </button>
                   </form>
 
@@ -1941,6 +2164,16 @@ export function ShopkeeperDashboard({
               </p>
             </div>
           </div>
+        ) : activeTab === 'coupons' ? (
+          <CouponsPanel onNotify={showToast} />
+        ) : activeTab === 'insights' ? (
+          <InsightsPanel orders={orders} />
+        ) : activeTab === 'customers' ? (
+          <CustomersPanel orders={orders} shopName={settings?.shopName ?? 'Al-Hafiz Perfume'} />
+        ) : activeTab === 'requests' ? (
+          <RequestsPanel onNotify={showToast} />
+        ) : activeTab === 'activity' ? (
+          <ActivityPanel onNotify={showToast} />
         ) : activeTab === 'faqs' ? (
           <div className="space-y-6 max-w-4xl">
             <div>

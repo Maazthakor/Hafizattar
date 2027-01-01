@@ -16,7 +16,9 @@ import {
   type PincodeEstimate,
 } from '../lib/storeLogic';
 import { useFocusTrap } from '../lib/useFocusTrap';
+import { pickPairings } from '../lib/recommendations';
 import type { ProductDTO, ProductVariantDTO, ShopSettingsDTO } from '../types/store';
+import { BackInStockForm } from './BackInStockForm';
 import { ScentPerformanceBar } from './ScentPerformanceBar';
 import { PRODUCT_PLACEHOLDER } from '../lib/placeholder';
 
@@ -120,21 +122,8 @@ export function ProductDetailModal({
     product.variants.find((v) => v.id === selectedVariantId) ?? product.variants[0];
   const isSelectedOutOfStock = !selectedVariant || selectedVariant.stockQuantity <= 0;
 
-  const relatedProducts = useMemo(() => {
-    const family = product.fragranceFamily.toLowerCase();
-    return allProducts
-      .filter((p) => p.id !== product.id)
-      .sort((a, b) => {
-        const aScore =
-          (a.categoryId && a.categoryId === product.categoryId ? 2 : 0) +
-          (a.fragranceFamily.toLowerCase() === family ? 1 : 0);
-        const bScore =
-          (b.categoryId && b.categoryId === product.categoryId ? 2 : 0) +
-          (b.fragranceFamily.toLowerCase() === family ? 1 : 0);
-        return bScore - aScore;
-      })
-      .slice(0, 4);
-  }, [allProducts, product]);
+  // Products that can be bought now come first, then the closest match by family, category and notes.
+  const relatedProducts = useMemo(() => pickPairings(product, allProducts, 4), [allProducts, product]);
 
   const topChips = splitNoteChips(product.topNotes);
   const heartChips = splitNoteChips(product.middleNotes);
@@ -509,6 +498,14 @@ export function ProductDetailModal({
                   )}
                 </button>
               </div>
+
+              {isSelectedOutOfStock && selectedVariant && (
+                <BackInStockForm
+                  variantId={selectedVariant.id}
+                  productName={product.name}
+                  sizeLabel={selectedVariant.sizeLabel}
+                />
+              )}
 
               {/* Ask on WhatsApp + Share */}
               <div className="mt-4 flex flex-wrap items-center gap-2.5">
